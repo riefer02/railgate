@@ -9,6 +9,9 @@ use super::{
 };
 use crate::audit::is_provenance_id;
 
+pub(crate) mod observer;
+mod retention;
+
 #[cfg(test)]
 mod tests;
 
@@ -140,6 +143,38 @@ pub(crate) enum AccountingCommand {
         #[arg(long)]
         price_micros: i64,
     },
+    /// Set the tenant's whole-run ledger retention policy.
+    Retention {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        days: i32,
+    },
+    /// Record the first complete UTC day after verifying historical invoice inputs.
+    RecordInvoiceCoverage {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        evidence_ref: String,
+    },
+    /// Start automatic registration at the current time after handing off manual registration.
+    StartRegistration,
+    /// Save the invoice inputs and manifest for the current head of one run.
+    ExportInputs {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        run: String,
+    },
+    /// Read the exact exported inputs and their digest, including after pruning.
+    ReadExport {
+        #[arg(long)]
+        manifest: uuid::Uuid,
+    },
     /// Read a closed invoice or preview a period whose facts are still retained.
     Invoice {
         #[command(flatten)]
@@ -249,6 +284,34 @@ impl AdminService {
                     .map_err(AdminError::Store)?;
                 json!({"recorded": true})
             }
+            AccountingCommand::Retention { tenant, days } => {
+                self.set_ledger_retention(actor, &tenant, days)
+                    .await?
+            }
+            AccountingCommand::RecordInvoiceCoverage {
+                tenant,
+                from,
+                evidence_ref,
+            } => {
+                self.record_invoice_coverage(actor, &tenant, &from, &evidence_ref)
+                    .await?
+            }
+            AccountingCommand::StartRegistration => {
+                self.start_artifact_registration(actor)
+                    .await?
+            }
+            AccountingCommand::ExportInputs {
+                tenant,
+                principal,
+                run,
+            } => {
+                self.export_invoice_inputs(actor, &tenant, &principal, &run)
+                    .await?
+            }
+            AccountingCommand::ReadExport { manifest } => {
+                self.invoice_input_export(manifest)
+                    .await?
+            }
             AccountingCommand::Invoice { period, close } => {
                 self.invoice(&period, close.then_some(actor), ledger_retention)
                     .await?
@@ -272,9 +335,21 @@ impl AdminService {
             .begin()
             .await
             .map_err(AdminError::Store)?;
+        if let (ArtifactStatus::Produced, Some(job)) = (status, job_id)
+            && observer::lock_runtime_artifact(&mut transaction, &key.tenant, &job.to_string())
+                .await?
+                .is_some()
+        {
+            return Err(AdminError::Conflict {
+                message: "the runtime job already has a produced artifact".to_owned(),
+            });
+        }
+        if matches!(status, ArtifactStatus::Produced) {
+            lock_artifact_period(&mut transaction, &key.tenant, false).await?;
+        }
         let id: String = sqlx::query_scalar(
             "INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, produced_at, external_ref, runtime_job_id)
-             VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 = 'produced' THEN now() END, $6, $7::text::uuid)
+             VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 = 'produced' THEN clock_timestamp() END, $6, $7::text::uuid)
              RETURNING id::text",
         )
         .bind(&key.tenant).bind(&key.principal).bind(&key.batch).bind(kind)
@@ -456,9 +531,10 @@ impl AdminService {
         if let Some(stored) = stored {
             return Ok(stored);
         }
-        let retention_secs = i64::try_from(retention.as_secs())
-            .unwrap_or(i64::MAX)
-            .min(100 * 365 * 86_400);
+        if matches!(period.unit, UnitKind::Artifact) || close.is_some() {
+            lock_artifact_period(&mut transaction, &period.tenant, true).await?;
+        }
+        let retention_secs = crate::ledger::retention_seconds(retention);
         let invoice: Value = sqlx::query_scalar(include_str!("accounting-invoice.sql"))
             .bind(&period.tenant)
             .bind(period.unit.as_str())
@@ -471,7 +547,7 @@ impl AdminService {
             .map_err(AdminError::Store)?
             .ok_or_else(|| {
                 AdminError::Invalid(
-                    "no effective price, invalid invoice window, or ledger facts past retention"
+                    "no effective price, invalid invoice window, or invoice inputs outside verified coverage or retention"
                         .to_owned(),
                 )
             })?;
@@ -516,6 +592,20 @@ impl AdminService {
             .map_err(AdminError::Store)?;
         Ok(snapshot)
     }
+}
+
+async fn lock_artifact_period(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    closing: bool,
+) -> Result<(), AdminError> {
+    sqlx::query("SELECT lock_artifact_period($1, $2)")
+        .bind(tenant)
+        .bind(closing)
+        .execute(&mut **tx)
+        .await
+        .map_err(AdminError::Store)?;
+    Ok(())
 }
 
 const LOOKUP_INVOICE: &str = "SELECT invoice FROM closed_invoices

@@ -335,7 +335,7 @@ struct EvalCase {
     #[serde(default)]
     record: Value,
     response: Option<Value>,
-    expected: Option<String>,
+    expected: Option<Value>,
     error: Option<String>,
 }
 
@@ -386,7 +386,20 @@ async fn reference_eval(split: &str) {
         for _ in 0..8 {
             match executor.run(&job).await {
                 Ok(ConnectorOutcome::Completed(outcome)) => {
-                    matched = case.expected.as_ref() == Some(&outcome) && case.error.is_none();
+                    matched = case
+                        .expected
+                        .as_ref()
+                        .is_some_and(|expected| {
+                            if let Some(summary) = expected.as_str() {
+                                outcome == summary
+                            } else {
+                                serde_json::from_str::<Value>(&outcome)
+                                    .as_ref()
+                                    .ok()
+                                    == Some(expected)
+                            }
+                        })
+                        && case.error.is_none();
                     break;
                 }
                 Ok(ConnectorOutcome::Progress { checkpoint, .. }) => {

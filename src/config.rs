@@ -285,6 +285,7 @@ pub struct ServerConfig {
 #[derive(Clone, Debug)]
 pub struct DatabaseConfig {
     pub url: SecretString,
+    pub artifact_runtime_url: Option<SecretString>,
     pub max_connections: u32,
     pub min_connections: u32,
     pub acquire_timeout: Duration,
@@ -356,10 +357,11 @@ pub(crate) enum AdminScope {
     ConfigWrite,
     AuditRead,
     LedgerCorrect,
+    QualityReview,
 }
 
 impl AdminScope {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::AccountsRead,
         Self::TenantsWrite,
         Self::KeysRead,
@@ -368,6 +370,7 @@ impl AdminScope {
         Self::ConfigWrite,
         Self::AuditRead,
         Self::LedgerCorrect,
+        Self::QualityReview,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -380,6 +383,7 @@ impl AdminScope {
             Self::ConfigWrite => "config:write",
             Self::AuditRead => "audit:read",
             Self::LedgerCorrect => "ledger:correct",
+            Self::QualityReview => "quality:review",
         }
     }
 
@@ -635,6 +639,8 @@ impl Config {
 
         let database = DatabaseConfig {
             url: SecretString::new(required(source, "DATABASE_URL", &mut problems)),
+            artifact_runtime_url: non_empty(source.get("ARTIFACT_RUNTIME_DATABASE_URL"))
+                .map(SecretString::new),
             max_connections: number_or(source, "DB_MAX_CONNECTIONS", 10_u32, &mut problems),
             min_connections: number_or(source, "DB_MIN_CONNECTIONS", 1_u32, &mut problems),
             acquire_timeout: seconds_or(source, "DB_ACQUIRE_TIMEOUT_SECS", 5, &mut problems),
@@ -861,6 +867,20 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
     }
     let server = &config.server;
     let database = &config.database;
+    if let Some(url) = &database.artifact_runtime_url
+        && !url
+            .expose()
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .is_ok_and(|options| {
+                !config.environment.is_production()
+                    || matches!(
+                        options.get_ssl_mode(),
+                        sqlx::postgres::PgSslMode::VerifyFull
+                    )
+            })
+    {
+        problems.push("ARTIFACT_RUNTIME_DATABASE_URL must be a PostgreSQL URL and use sslmode=verify-full in production".to_owned());
+    }
     let auth = &config.auth;
     let admin = &config.admin;
     let environment = &config.environment;
@@ -1819,6 +1839,34 @@ mod tests {
         assert!(config.auth.dev_api_key_secret.is_none());
         assert!(config.routing.allow_hosts.is_empty());
         assert_eq!(config.auth.pepper.expose(), DEVELOPMENT_PEPPER);
+    }
+
+    #[test]
+    fn artifact_observer_url_requires_tls_in_production_and_is_redacted() {
+        let mut env = valid_production();
+        assert!(
+            Config::from_source(&env)
+                .unwrap()
+                .database
+                .artifact_runtime_url
+                .is_none()
+        );
+        for url in [
+            "not-a-url",
+            "postgres://observer:fixture-password@localhost/runtime",
+        ] {
+            env.insert("ARTIFACT_RUNTIME_DATABASE_URL".to_owned(), url.to_owned());
+            let error = Config::from_source(&env)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("ARTIFACT_RUNTIME_DATABASE_URL"));
+            assert!(!error.contains("fixture-password"));
+        }
+        env.insert(
+            "ARTIFACT_RUNTIME_DATABASE_URL".to_owned(),
+            "postgres://observer:fixture-password@localhost/runtime?sslmode=verify-full".to_owned(),
+        );
+        assert!(!format!("{:?}", Config::from_source(&env).unwrap()).contains("fixture-password"));
     }
 
     #[test]

@@ -28,6 +28,28 @@ JOBS_SQL = """
     ORDER BY created_at, id;
 """
 
+COMPLETIONS_SQL = """
+    SELECT jsonb_build_object('job_id', id, 'tenant_id', tenant_id, 'completed_at', completed_at)
+    FROM output_completion_feed WHERE completed_at >= :'start' AND completed_at < :'end'
+    ORDER BY completed_at, id;
+"""
+
+CUTOVER_SQL = "SELECT to_jsonb(started_at) FROM artifact_registration_cutover;"
+
+ARTIFACTS_SQL = """
+    SELECT jsonb_build_object('artifact_id', a.id, 'job_id', a.runtime_job_id,
+        'tenant_id', a.tenant_id, 'produced_at', a.produced_at,
+        'missing_attempts', (SELECT count(DISTINCT source.ledger_id) FROM artifact_attempt_sources source
+            WHERE source.tenant_id = a.tenant_id AND source.principal = a.principal
+              AND source.run_id = a.runtime_job_id::text AND NOT EXISTS (
+                SELECT 1 FROM artifact_attempts t
+                WHERE t.ledger_id = source.ledger_id AND t.artifact_id = a.id
+        )))
+    FROM artifacts a JOIN jsonb_array_elements(:'jobs'::jsonb) job
+      ON a.tenant_id = job->>'tenant_id' AND a.runtime_job_id = (job->>'job_id')::uuid
+    WHERE a.status = 'produced' ORDER BY a.tenant_id, a.runtime_job_id, a.id;
+"""
+
 
 def timestamp(value):
     result = datetime.fromisoformat(value)
@@ -143,6 +165,23 @@ def reconcile(admissions, jobs, start, end, gateway_retained, runtime_retained, 
     }
 
 
+def reconcile_artifacts(completions, artifacts):
+    registered = defaultdict(list)
+    for artifact in artifacts:
+        registered[artifact["tenant_id"], artifact["job_id"]].append(artifact)
+    differences = []
+    for job in completions:
+        matches = registered[job["tenant_id"], job["job_id"]]
+        if not matches:
+            differences.append({**job, "reason": "artifact_missing"})
+        elif len(matches) > 1:
+            differences.append({**job, "reason": "duplicate_artifacts",
+                                "artifact_ids": [row["artifact_id"] for row in matches]})
+        elif matches[0]["missing_attempts"]:
+            differences.append({**job, "reason": "attempts_missing", **matches[0]})
+    return differences
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route", required=True, help="gateway route dedicated to POST job creation")
@@ -174,6 +213,18 @@ def main():
         jobs = load_rows(os.environ["RUNTIME_DATABASE_URL"], JOBS_SQL, parameters)
         report = reconcile(admissions, jobs, args.start, args.end, args.gateway_retained_since,
                            args.runtime_retained_since, dispositions)
+        cutover = load_rows(os.environ["DATABASE_URL"], CUTOVER_SQL, {})
+        report["artifact_registration_started_at"] = cutover[0] if cutover else None
+        completions = load_rows(os.environ["RUNTIME_DATABASE_URL"], COMPLETIONS_SQL, {
+            "start": max(args.start, timestamp(cutover[0])).isoformat(), "end": args.end.isoformat(),
+        }) if cutover else []
+        artifacts = []
+        for offset in range(0, len(completions), 100):
+            artifacts.extend(load_rows(os.environ["DATABASE_URL"], ARTIFACTS_SQL, {
+                "jobs": json.dumps(completions[offset:offset + 100]),
+            }))
+        report["artifact_differences"] = reconcile_artifacts(completions, artifacts)
+        report["counts"]["unexplained"] += len(report["artifact_differences"])
     except (KeyError, TypeError, ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(2, f"service reconciliation failed ({type(error).__name__})\n")
     print(json.dumps(report))

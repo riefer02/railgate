@@ -835,6 +835,7 @@ mod tests {
         a_job_round_trips_and_transitions,
         an_idempotency_key_returns_the_original_job_or_conflicts,
         retention_removes_old_terminal_jobs,
+        output_completions_survive_job_retention,
         approval_retention_keeps_the_job_past_job_retention,
         a_cancelled_consumption_is_retained_until_reconciled,
         an_expired_lease_returns_the_job_to_the_queue,
@@ -2001,6 +2002,54 @@ mod tests {
         assert_ne!(
             first.id, other_job.id,
             "two principals must not share an idempotency key"
+        );
+    }
+
+    async fn output_completions_survive_job_retention(pool: PgPool) {
+        let store = PgJobStore::new(pool.clone());
+        let job = store
+            .create(new_job("fixture"))
+            .await
+            .unwrap();
+        store
+            .claim_next("worker", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .transition(
+                "fixture",
+                job.id,
+                Transition::succeeded("output".to_owned()),
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE jobs SET updated_at = now() - interval '60 days' WHERE id = $1")
+            .bind(job.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .prune_terminal(Duration::from_secs(30 * 86_400), None)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(matches!(
+            store.get("fixture", job.id).await,
+            Err(StoreError::NotFound)
+        ));
+        let retained: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM output_completion_feed WHERE id = $1)",
+        )
+        .bind(job.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            retained,
+            "the completion is still visible to reconciliation"
         );
     }
 

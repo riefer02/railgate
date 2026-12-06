@@ -77,6 +77,8 @@ pub(crate) fn router(
         .route("/v1/ledger/corrections", post(correct_ledger))
         .route("/v1/ledger/corrections/{id}", get(ledger_correction))
         .route("/v1/accounting/attribution", get(attribution))
+        .route("/v1/quality/queue", get(quality_queue))
+        .route("/v1/quality/review", post(quality_review))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             enforce_admin_deadline,
@@ -85,6 +87,8 @@ pub(crate) fn router(
             state.clone(),
             require_admin,
         ))
+        .route("/quality/review", get(quality_review_page))
+        .route("/quality/review.js", get(quality_review_script))
         .layer(
             tower::ServiceBuilder::new()
                 .layer(tower_http::request_id::SetRequestIdLayer::x_request_id(
@@ -100,6 +104,63 @@ pub(crate) fn router(
                 .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)),
         )
         .with_state(state)
+}
+
+async fn quality_review_page() -> impl IntoResponse {
+    (
+        [
+            (
+                "content-security-policy",
+                "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+            ),
+            ("cache-control", "no-store"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        axum::response::Html(include_str!("http/review.html")),
+    )
+}
+
+async fn quality_review_script() -> impl IntoResponse {
+    (
+        [
+            ("content-type", "text/javascript; charset=utf-8"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        include_str!("http/review.js"),
+    )
+}
+
+#[derive(Deserialize)]
+struct QualityQueueQuery {
+    tenant: String,
+    day: String,
+}
+
+async fn quality_queue(
+    State(state): State<AdminState>,
+    Extension(actor): Extension<Actor>,
+    ApiQuery(query): ApiQuery<QualityQueueQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    actor.require(AdminScope::QualityReview)?;
+    let queue = state
+        .service
+        .quality_queue(&query.tenant, &query.day)
+        .await?;
+    Ok(([("cache-control", "no-store")], Json(queue)))
+}
+
+async fn quality_review(
+    State(state): State<AdminState>,
+    Extension(actor): Extension<Actor>,
+    ApiJson(decision): ApiJson<super::quality::ReviewDecision>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    actor.require(AdminScope::QualityReview)?;
+    Ok(Json(
+        state
+            .service
+            .quality_review(&actor, decision, &actor.name)
+            .await?,
+    ))
 }
 
 async fn require_admin(
@@ -1421,6 +1482,192 @@ mod scope_tests {
             Arc::new(TrustedProxies::default()),
             0,
         )
+    }
+
+    #[tokio::test]
+    async fn quality_screen_shell_carries_no_data_and_queue_requires_review_scope() {
+        let app = scoped_router(&[("auditor", "auditor-token-0123", &["audit:read"])]);
+        for (path, token, expected) in [
+            ("/quality/review", "", StatusCode::OK),
+            ("/quality/review.js", "", StatusCode::OK),
+            (
+                "/v1/quality/queue?tenant=t&day=2026-01-01",
+                "",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "/v1/quality/queue?tenant=t&day=2026-01-01",
+                "auditor-token-0123",
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn quality_screen_clears_twenty_assignments_through_the_cli_verdict_path() {
+        use crate::admin::quality::{QualityCommand, Verdict};
+        use axum::body::to_bytes;
+
+        let Some(pool) = crate::testing::pg_pool().await else {
+            return;
+        };
+        let tenant = crate::testing::unique("review-screen");
+        let (day,): (String,) =
+            sqlx::query_as("SELECT ((now() AT TIME ZONE 'UTC')::date - 1)::text")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        sqlx::query("INSERT INTO tenants (id, status) VALUES ($1, 'active')")
+            .bind(&tenant)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO quality_days (tenant_id, day, outputs) VALUES ($1, $2::text::date, 21)",
+        )
+        .bind(&tenant)
+        .bind(&day)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut assignments: Vec<String> = sqlx::query_scalar(
+            "WITH produced AS (
+               INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, produced_at)
+               SELECT $1, 'fixture', 'batch', 'extraction', 'produced', $2::text::date::timestamp AT TIME ZONE 'UTC'
+               FROM generate_series(1,21) RETURNING id
+             ), numbered AS (
+               SELECT id, row_number() OVER (ORDER BY id) AS position FROM produced
+             ), rules AS (
+               INSERT INTO quality_verdicts (tenant_id, day, artifact_id, stage, verdict, reason, reviewer)
+               SELECT $1, $2::text::date, id, 'rules', 'pass', 'well_formed', 'rules-v1' FROM produced
+             )
+             INSERT INTO quality_human_sample (tenant_id, day, artifact_id, priority_slice, random_slice)
+             SELECT $1, $2::text::date, id, position <= 15, position > 6 FROM numbered
+             RETURNING artifact_id::text",
+        ).bind(&tenant).bind(&day).fetch_all(&pool).await.unwrap();
+        let app = router_with_pool(
+            pool.clone(),
+            &[("reviewer", "reviewer-token-0123", &["quality:review"])],
+        );
+        let queue = format!("/v1/quality/queue?tenant={tenant}&day={day}");
+        let request = |path: &str| {
+            Request::builder()
+                .uri(path)
+                .header("authorization", "Bearer reviewer-token-0123")
+        };
+        let response = app
+            .clone()
+            .oneshot(
+                request(&queue)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        let items: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(items.len(), 21);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["priority_slice"] == true && item["random_slice"] == true)
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| item["rules_verdict"] == "pass" && item["evidence_refs"].is_array())
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| item.get("output").is_none() && item.get("outcome").is_none())
+        );
+
+        for (index, artifact) in assignments.iter().take(20).enumerate() {
+            let (verdict, reason) = if index == 0 {
+                ("corrected", "wrong_value")
+            } else {
+                ("pass", "accepted")
+            };
+            let body = serde_json::json!({"tenant": tenant, "day": day, "artifact": artifact, "verdict": verdict, "reason": reason});
+            let response = app
+                .clone()
+                .oneshot(
+                    request("/v1/quality/review")
+                        .method("POST")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let service = AdminService::new(
+            pool.clone(),
+            Arc::new(crate::auth::KeyVerifier::new(SecretString::new("pepper"))),
+            crate::routing::test_routing(),
+            Arc::new(crate::auth::store::InMemoryApiKeyStore::default()),
+            std::time::Duration::from_secs(30),
+            false,
+        );
+        let cli = assignments
+            .pop()
+            .unwrap()
+            .parse()
+            .unwrap();
+        service
+            .run_quality(
+                &Actor::local("reviewer"),
+                QualityCommand::Review {
+                    tenant: tenant.clone(),
+                    day: day.clone(),
+                    artifact: cli,
+                    verdict: Verdict::Pass,
+                    reason: "accepted".to_owned(),
+                    reviewer: "reviewer".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM quality_verdicts v JOIN audit_events e ON e.subject = v.artifact_id::text
+             WHERE v.tenant_id = $1 AND v.stage = 'human' AND e.action = 'quality.review' AND e.actor = v.reviewer
+             AND e.detail = jsonb_build_object('tenant_id', v.tenant_id, 'day', v.day,
+                'reviewer', v.reviewer, 'reason', v.reason, 'verdict', v.verdict)",
+        ).bind(&tenant).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 21);
+        let response = app
+            .oneshot(
+                request(&queue)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            "[]"
+        );
     }
 
     #[tokio::test]

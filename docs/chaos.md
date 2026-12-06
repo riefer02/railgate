@@ -19,13 +19,14 @@ an approval-gated single-page read through the gateway, confirms the downstream
 request waits for a decision, and checks the persisted action result through the
 approval feed. It also matches a gateway audit row to a persisted runtime
 job by its response job ID and checks that a retry is classified as a replay.
+If port 8080 is taken, set `GATEWAY_PORT` when invoking the smoke check.
 The main-branch publish job runs this before publishing its images. Stack
 integration repeats it nightly and on manual dispatch. Nightly and extended
 manual runs also cover recovery, mixed-tenant
 queueing, the old-to-new runtime rollout, logical restore, and the
 [read-only staging proof](../deploy/staging/README.md).
 
-Pull requests run both workspaces' Rust suites with Postgres, the six-case
+Pull requests run both workspaces' Rust suites with Postgres, the seven-case
 reference evaluation included in the runtime tests, and the format,
 architecture, dependency, schema, manifest, and alert checks. Fresh database
 tests apply the forward migrations. Migration round-trips and held-out

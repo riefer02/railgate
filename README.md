@@ -422,9 +422,19 @@ The admin listener serves the same report at
 `GET /v1/accounting/attribution?tenant=<tenant>` with `audit:read` and an optional
 `artifact` query parameter. Both return a page of groups. Pass `next_cursor`
 back as `--cursor` or `cursor` to continue. The report uses retained MCP ledger attempts and
-copies saved by `admin accounting attempt`. A null label means unknown. A
-runtime-only artifact can be traced through its job record. Reference connector
+copies saved by automatic registration or `admin accounting attempt`. A null
+label means unknown. While a job record is retained, it gives the provenance
+for a runtime-only artifact. Reference connector
 HTTP reads only produce a request audit event when routed through the gateway.
+
+### Output accounting and review
+
+The gateway can register completed runtime outputs automatically over a
+read-only connection. Registration starts at an audited cutover so older manual
+artifacts keep their billing history. Review assignments on the admin listener
+at `/quality/review`. Ledger retention requires a durable invoice input export
+for the run being pruned. See the [accounting runbook](docs/runbook.md#register-and-review-runtime-outputs)
+and [ADR 0014](docs/adr/0014-output-quality-and-accounting.md) for setup and recovery.
 
 ## Protection
 

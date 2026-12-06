@@ -582,6 +582,112 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /v1/quality/queue:
+    get:
+      tags: [audit]
+      summary: List outstanding quality assignments
+      description: Requires `quality:review`. Evidence references are ledger coordinates.
+      parameters:
+        - name: tenant
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: day
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Outstanding assignments with slice membership and recorded rules.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [artifact_id, external_ref, kind, priority_slice, random_slice, rules_verdict, rules_reason, evidence_refs]
+                  properties:
+                    artifact_id:
+                      type: string
+                      format: uuid
+                    external_ref:
+                      type: [string, "null"]
+                    kind:
+                      type: string
+                    priority_slice:
+                      type: boolean
+                    random_slice:
+                      type: boolean
+                    rules_verdict:
+                      type: string
+                      enum: [pass, fail]
+                    rules_reason:
+                      type: string
+                    evidence_refs:
+                      type: array
+                      items:
+                        type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/quality/review:
+    post:
+      tags: [audit]
+      summary: Record a human quality verdict
+      description: Requires `quality:review`. The named admin token identifies the reviewer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenant, day, artifact, verdict, reason]
+              properties:
+                tenant:
+                  type: string
+                day:
+                  type: string
+                  format: date
+                artifact:
+                  type: string
+                  format: uuid
+                verdict:
+                  type: string
+                  enum: [pass, fail, corrected]
+                reason:
+                  type: string
+                  pattern: '^[A-Za-z0-9_.:-]{1,128}$'
+      responses:
+        "200":
+          description: Verdict recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reviewed]
+                properties:
+                  reviewed:
+                    type: string
+                    format: uuid
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /v1/ledger/corrections:
     post:
       tags: [audit]

@@ -1,10 +1,22 @@
 import unittest
 
-from reconcile_services import postgres_environment, reconcile, timestamp
+from reconcile_services import postgres_environment, reconcile, reconcile_artifacts, timestamp
 from score_runtime_quality import observations
 
 
 class ReconciliationTest(unittest.TestCase):
+    def test_completion_without_registration_stays_visible_until_retried(self):
+        completion = {"tenant_id": "test", "job_id": "job", "completed_at": "2026-01-03T00:00:00Z"}
+        artifact = {**completion, "artifact_id": "artifact", "missing_attempts": 0}
+        other_tenant = {**artifact, "tenant_id": "another"}
+        self.assertEqual(reconcile_artifacts([completion], [other_tenant]), [
+            {**completion, "reason": "artifact_missing"},
+        ])
+        self.assertEqual(reconcile_artifacts([completion], [artifact]), [])
+        missing_attempt = reconcile_artifacts([completion], [{**artifact, "missing_attempts": 1}])
+        self.assertEqual(missing_attempt[0]["reason"], "attempts_missing")
+        duplicate = reconcile_artifacts([completion], [artifact, {**artifact, "artifact_id": "second"}])
+        self.assertEqual(duplicate[0]["reason"], "duplicate_artifacts")
     def test_response_job_id_joins_without_a_parent_claim_and_replays_are_expected(self):
         start = timestamp("2026-01-03T00:00:00Z")
         end = timestamp("2026-01-04T00:00:00Z")
@@ -68,7 +80,7 @@ class ReconciliationTest(unittest.TestCase):
         artifacts = [{"tenant_id": "test", "job_id": "job", "artifact_id": "artifact", "evidence_refs": ["17"]}]
         job = {"tenant_id": "test", "job_id": "job", "outcome": "list: 3 items across 2 page(s)"}
         self.assertEqual(list(observations(artifacts, [job])), [{
-            "artifact_id": "artifact", "output": {"summary": job["outcome"]}, "evidence_refs": ["17"],
+            "artifact_id": "artifact", "runtime_outcome": job["outcome"], "evidence_refs": ["17"],
         }])
         with self.assertRaises(ValueError):
             list(observations(artifacts, [{**job, "tenant_id": "different"}]))

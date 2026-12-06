@@ -20,7 +20,7 @@ def observations(artifacts, jobs):
             raise ValueError("a runtime output is unavailable")
         yield {
             "artifact_id": artifact["artifact_id"],
-            "output": {"summary": job["outcome"]},
+            "runtime_outcome": job["outcome"],
             "evidence_refs": artifact["evidence_refs"],
         }
 
@@ -53,10 +53,11 @@ def main():
         jobs = []
         for offset in range(0, len(ids), 500):
             jobs.extend(load_rows(runtime, """
-                SELECT jsonb_build_object('tenant_id', tenant_id, 'job_id', id, 'outcome', outcome)
-                FROM jobs JOIN jsonb_array_elements_text(:'ids'::jsonb) requested(value)
-                    ON jobs.id = requested.value::uuid
-                WHERE tenant_id = :'tenant' AND state = 'succeeded';
+                SELECT jsonb_build_object('tenant_id', f.tenant_id, 'job_id', f.id, 'outcome', j.outcome)
+                FROM output_completion_feed f JOIN jsonb_array_elements_text(:'ids'::jsonb) requested(value)
+                    ON f.id = requested.value::uuid
+                LEFT JOIN jobs j ON (j.tenant_id, j.id) = (f.tenant_id, f.id)
+                WHERE f.tenant_id = :'tenant';
             """, {"tenant": args.tenant, "ids": json.dumps(ids[offset:offset + 500])}))
         observed = list(observations(artifacts, jobs))
         return subprocess.run(

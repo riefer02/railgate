@@ -13,6 +13,11 @@ versions follow [Semantic Versioning](https://semver.org).
   with an admin CLI and HTTP cost report by model and prompt revision.
 - Artifact cost rollups, dated unit pricing, an opt-in principal spend ceiling,
   cross-service reconciliation, chained ledger corrections, and daily review sampling.
+- Automatic runtime artifact registration after an audited cutover, with
+  completion metadata that survives job retention and a field-inventory output.
+- A keyboard-accessible quality review on the admin listener, using the existing
+  verdict and audit records.
+- Per-tenant ledger retention and digest-anchored invoice input exports.
 - Optional issuer-bound run IDs and a configured cost cap for gateway tool calls.
 - An atomic active-job limit per runtime tenant, queue-age monitoring, and a
   resumable approval event feed at `GET /approvals/events`.
@@ -35,6 +40,8 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Artifact invoicing and quality scoring wait for in-flight registrations at
+  day close. Call invoices require verified historical coverage.
 - A rejected audit row no longer discards the other valid rows in its batch
   when the writer can isolate the bad row within its insert limit.
 - A legacy transient approval receipt keeps an unsafe-to-repeat action in

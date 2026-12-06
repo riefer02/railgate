@@ -4,7 +4,7 @@ use crate::{
     mcp::SequencePolicy,
 };
 
-async fn fixture() -> Option<(sqlx::PgPool, AdminService, Actor, BatchKey)> {
+pub(super) async fn fixture() -> Option<(sqlx::PgPool, AdminService, Actor, BatchKey)> {
     let pool = crate::testing::pg_pool().await?;
     let service = AdminService::new(
         pool.clone(),
@@ -34,7 +34,7 @@ async fn fixture() -> Option<(sqlx::PgPool, AdminService, Actor, BatchKey)> {
     ))
 }
 
-fn call_context(key: &BatchKey, run: &str) -> LedgerContext {
+pub(super) fn call_context(key: &BatchKey, run: &str) -> LedgerContext {
     LedgerContext {
         run: RunKey::new(&key.tenant, &key.principal, run),
         subject: Some("fixture".to_owned()),
@@ -48,7 +48,7 @@ fn call_context(key: &BatchKey, run: &str) -> LedgerContext {
     }
 }
 
-fn call(cost_micros: u64) -> LedgerCall {
+pub(super) fn call(cost_micros: u64) -> LedgerCall {
     LedgerCall {
         tool_name: "lookup".to_owned(),
         cost_micros,
@@ -443,6 +443,10 @@ async fn a_closed_call_invoice_survives_pruned_facts() {
         invoice_day: day,
     };
     let retained = std::time::Duration::from_secs(90 * 86_400);
+    service
+        .record_invoice_coverage(&actor, &period.tenant, &period.from, "fixture-check")
+        .await
+        .unwrap();
     let (first, replay) = tokio::join!(
         service.invoice(&period, Some(&actor), retained),
         service.invoice(&period, Some(&actor), retained),
@@ -471,4 +475,283 @@ async fn a_closed_call_invoice_survives_pruned_facts() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn expired_runs_require_a_manifest_for_the_current_head() {
+    use sha2::Digest as _;
+    use std::time::Duration;
+
+    let Some((pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+    let job = uuid::Uuid::new_v4();
+    let run = job.to_string();
+    let context = call_context(&key, &run);
+    service
+        .register_artifact(
+            &actor,
+            &key,
+            "summary",
+            ArtifactStatus::Produced,
+            None,
+            Some(job),
+        )
+        .await
+        .unwrap();
+    ledger::record_calls(&pool, &SequencePolicy::default(), &context, &[call(3)])
+        .await
+        .unwrap();
+    let old = service
+        .export_invoice_inputs(&actor, &key.tenant, &key.principal, &run)
+        .await
+        .unwrap();
+    ledger::record_calls(&pool, &SequencePolicy::default(), &context, &[call(7)])
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE run_state SET updated_at = now() - interval '40 days' WHERE tenant_id = $1",
+    )
+    .bind(&key.tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert!(
+        service
+            .set_ledger_retention(&actor, &key.tenant, 29)
+            .await
+            .is_err()
+    );
+    service
+        .set_ledger_retention(&actor, &key.tenant, 60)
+        .await
+        .unwrap();
+    ledger::prune_runs(&pool, Duration::ZERO)
+        .await
+        .unwrap();
+    let refused = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM ledger_retention_refusals WHERE tenant_id = $1",
+        )
+        .bind(&key.tenant)
+        .fetch_one(&pool)
+    };
+    assert_eq!(refused().await.unwrap(), 0);
+
+    service
+        .set_ledger_retention(&actor, &key.tenant, 30)
+        .await
+        .unwrap();
+    ledger::prune_runs(&pool, Duration::ZERO)
+        .await
+        .unwrap();
+    ledger::prune_runs(&pool, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(refused().await.unwrap(), 1);
+    assert_eq!(
+        ledger::verify_run(&pool, &context.run)
+            .await
+            .unwrap()
+            .verified,
+        2
+    );
+
+    let (left, right) = tokio::join!(
+        service.export_invoice_inputs(&actor, &key.tenant, &key.principal, &run),
+        service.export_invoice_inputs(&actor, &key.tenant, &key.principal, &run),
+    );
+    let export = left.unwrap();
+    assert_eq!(export, right.unwrap());
+    assert_ne!(export["manifest_id"], old["manifest_id"]);
+    let payload = export["payload"].as_str().unwrap();
+    assert_eq!(
+        export["sha256"],
+        hex::encode(sha2::Sha256::digest(payload.as_bytes()))
+    );
+    let facts: Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(facts["calls"].as_array().unwrap().len(), 2);
+    assert_eq!(facts["artifacts"][0]["runtime_job_id"], run);
+
+    assert!(
+        ledger::prune_runs(&pool, Duration::ZERO)
+            .await
+            .unwrap()
+            >= 1
+    );
+    assert!(matches!(
+        ledger::verify_run(&pool, &context.run).await,
+        Err(ledger::LedgerError::NotFound(_))
+    ));
+    let manifest = export["manifest_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        service
+            .invoice_input_export(manifest)
+            .await
+            .unwrap(),
+        export
+    );
+    let exported_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action = 'invoice.export_inputs' AND subject = $1",
+    )
+    .bind(&run)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(exported_count, 2, "one audit event per exported head");
+}
+
+#[tokio::test]
+async fn widening_retention_cannot_close_a_legacy_period_with_missing_inputs() {
+    use std::time::Duration;
+
+    let Some((pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+    let day: String = sqlx::query_scalar("SELECT ((now() AT TIME ZONE 'UTC')::date - 120)::text")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO unit_prices
+         VALUES ($1, 'call', $2::text::date, 'USD', 7, $2::text::date::timestamp AT TIME ZONE 'UTC')",
+    )
+    .bind(&key.tenant)
+    .bind(&day)
+    .execute(&pool)
+    .await
+    .unwrap();
+    service
+        .set_ledger_retention(&actor, &key.tenant, 180)
+        .await
+        .unwrap();
+    let period = InvoicePeriod {
+        tenant: key.tenant,
+        unit: UnitKind::Call,
+        from: day.clone(),
+        through: day.clone(),
+        invoice_day: day,
+    };
+    assert!(
+        service
+            .invoice(&period, Some(&actor), Duration::from_secs(90 * 86_400))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn retention_rollback_refuses_to_drop_archive_only_inputs() {
+    let Some(pool) = crate::testing::pg_pool().await else {
+        return;
+    };
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE call_ledger (id bigint, tenant_id text, principal text, run_id text);
+         CREATE TEMP TABLE invoice_input_exports (id bigint);
+         CREATE TEMP TABLE ledger_retention_refusals (id bigint);
+         CREATE TEMP TABLE tenant_ledger_retention (id bigint);
+         CREATE TEMP VIEW archived_invoice_calls AS SELECT 1::bigint AS id,
+             'tenant'::text AS tenant_id, 'principal'::text AS principal, 'run'::text AS run_id;",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let result = sqlx::raw_sql(include_str!(
+        "../../../migrations/20261206123000_invoice_input_retention.down.sql"
+    ))
+    .execute(&mut *tx)
+    .await;
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("only retained ledger inputs")
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_waits_for_inflight_artifact_registrations() {
+    use std::time::Duration;
+
+    let Some((pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+    let day: String = sqlx::query_scalar("SELECT ((now() AT TIME ZONE 'UTC')::date - 1)::text")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let insert = "INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, produced_at)
+                  VALUES ($1, 'fixture', 'batch', 'summary', 'produced', $2::text::date::timestamp AT TIME ZONE 'UTC')";
+    let mut writer = pool.begin().await.unwrap();
+    lock_artifact_period(&mut writer, &key.tenant, false)
+        .await
+        .unwrap();
+    sqlx::query(insert)
+        .bind(&key.tenant)
+        .bind(&day)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let score = sqlx::query("SELECT score_quality_day($1, $2::text::date, '[]'::jsonb)")
+        .bind(&key.tenant)
+        .bind(&day)
+        .execute(&pool);
+    tokio::pin!(score);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut score)
+            .await
+            .is_err()
+    );
+    writer.commit().await.unwrap();
+    assert!(
+        score
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("observations must cover")
+    );
+
+    sqlx::query(
+        "INSERT INTO unit_prices VALUES ($1, 'artifact', $2::text::date, 'USD', 7,
+        $2::text::date::timestamp AT TIME ZONE 'UTC')",
+    )
+    .bind(&key.tenant)
+    .bind(&day)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let period = InvoicePeriod {
+        tenant: key.tenant.clone(),
+        unit: UnitKind::Artifact,
+        from: day.clone(),
+        through: day.clone(),
+        invoice_day: day.clone(),
+    };
+    let mut writer = pool.begin().await.unwrap();
+    lock_artifact_period(&mut writer, &key.tenant, false)
+        .await
+        .unwrap();
+    sqlx::query(insert)
+        .bind(&key.tenant)
+        .bind(&day)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let close = service.invoice(&period, Some(&actor), Duration::from_secs(90 * 86_400));
+    tokio::pin!(close);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut close)
+            .await
+            .is_err()
+    );
+    writer.commit().await.unwrap();
+    assert_eq!(close.await.unwrap()["units"], "2");
 }

@@ -1110,104 +1110,65 @@ pub(crate) async fn verify_tenant(
     Ok(report)
 }
 
-/// Deletes whole runs older than the retention window. Rows, membership, and
-/// the run's head disappear together, so every surviving chain starts at 1.
-pub(crate) async fn prune_runs(pool: &PgPool, retention: Duration) -> Result<u64, sqlx::Error> {
+/// Preserve the legacy unlimited setting. A finite ledger policy is never
+/// shorter than the thirty-day tenant policy floor.
+pub(crate) fn retention_seconds(retention: Duration) -> i64 {
     if retention.is_zero() {
-        return Ok(0);
+        return 0;
     }
-
-    // `run_state.updated_at` is written by the database. Compare it to the
-    // database clock, not the replica's, so skew cannot prune a live run or
-    // keep a dead one.
-    let seconds = retention
+    retention
         .as_secs()
-        .min(100 * 365 * 86_400);
-    let seconds = i64::try_from(seconds).unwrap_or(100 * 365 * 86_400);
-    let mut removed = 0_u64;
+        .clamp(30 * 86_400, 36_500 * 86_400) as i64
+}
+
+/// Prune expired runs whose complete invoice inputs have a durable manifest
+/// for the current chain head. A refused run never holds up later batches.
+pub(crate) async fn prune_runs(pool: &PgPool, retention: Duration) -> Result<u64, sqlx::Error> {
+    let seconds = retention_seconds(retention);
+    let mut removed = 0;
+    let mut cursor: Option<(OffsetDateTime, String, String, String)> = None;
 
     loop {
         let mut transaction = pool.begin().await?;
-
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(PRUNE_LOCK)
             .execute(&mut *transaction)
             .await?;
-
-        let runs = sqlx::query(
-            "SELECT tenant_id, principal, run_id
-             FROM run_state
-             WHERE updated_at < now() - ($1::bigint * interval '1 second')
-             ORDER BY updated_at
-             LIMIT $2
-             FOR UPDATE",
-        )
-        .bind(seconds)
-        .bind(PRUNE_BATCH)
-        .fetch_all(&mut *transaction)
-        .await?;
-
-        if runs.is_empty() {
-            transaction.commit().await?;
-            break;
-        }
-
-        let tenant_ids: Vec<String> = runs
-            .iter()
-            .map(|row| row.try_get("tenant_id"))
-            .collect::<Result<_, _>>()?;
-        let principals: Vec<String> = runs
-            .iter()
-            .map(|row| row.try_get("principal"))
-            .collect::<Result<_, _>>()?;
-        let run_ids: Vec<String> = runs
-            .iter()
-            .map(|row| row.try_get("run_id"))
-            .collect::<Result<_, _>>()?;
-        let count = runs.len() as u64;
-
-        sqlx::query(
-            "DELETE FROM call_ledger
-             WHERE (tenant_id, principal, run_id) IN (
-                 SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
-             )",
-        )
-        .bind(&tenant_ids)
-        .bind(&principals)
-        .bind(&run_ids)
-        .execute(&mut *transaction)
-        .await?;
-
-        sqlx::query(
-            "DELETE FROM run_state
-             WHERE (tenant_id, principal, run_id) IN (
-                 SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
-             )",
-        )
-        .bind(&tenant_ids)
-        .bind(&principals)
-        .bind(&run_ids)
-        .execute(&mut *transaction)
-        .await?;
-
+        let last = cursor.as_ref();
+        let page = sqlx::query(include_str!("ledger-prune.sql"))
+            .bind(seconds)
+            .bind(PRUNE_BATCH)
+            .bind(last.map(|key| key.0))
+            .bind(last.map(|key| key.1.as_str()))
+            .bind(last.map(|key| key.2.as_str()))
+            .bind(last.map(|key| key.3.as_str()))
+            .fetch_optional(&mut *transaction)
+            .await?;
         transaction.commit().await?;
-        removed += count;
 
-        if count < PRUNE_BATCH as u64 {
+        let Some(page) = page else { break };
+        let refused: i64 = page.try_get("refused")?;
+        removed += page.try_get::<i64, _>("removed")? as u64;
+        if refused > 0 {
+            tracing::warn!(
+                refused,
+                "expired call-ledger runs lack current invoice input exports"
+            );
+        }
+        if page.try_get::<i64, _>("scanned")? < PRUNE_BATCH {
             break;
         }
+        cursor = Some((
+            page.try_get("updated_at")?,
+            page.try_get("tenant_id")?,
+            page.try_get("principal")?,
+            page.try_get("run_id")?,
+        ));
     }
-
     Ok(removed)
 }
 
-/// Prunes on a timer. Retention is shared with the data-plane audit so a
-/// deployment does not grow a second knob that can silently disagree.
 pub(crate) async fn run_retention(pool: PgPool, retention: Duration) {
-    if retention.is_zero() {
-        return;
-    }
-
     let mut ticker = tokio::time::interval(Duration::from_secs(6 * 60 * 60));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -2140,6 +2101,28 @@ mod tests {
         cleanup(&pool, &tenant).await;
     }
 
+    async fn export_expired_fixture(pool: &PgPool, tenant: &str, principal: &str, run: &str) {
+        let service = crate::admin::AdminService::new(
+            pool.clone(),
+            Arc::new(crate::auth::KeyVerifier::new(
+                crate::config::SecretString::new("test"),
+            )),
+            crate::routing::test_routing(),
+            Arc::new(crate::auth::store::InMemoryApiKeyStore::default()),
+            Duration::from_secs(30),
+            false,
+        );
+        service
+            .export_invoice_inputs(
+                &crate::admin::Actor::local("fixture"),
+                tenant,
+                principal,
+                run,
+            )
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn whole_run_retention_removes_one_run_and_leaves_the_other_verifiable() {
         let Some(pool) = crate::testing::pg_pool().await else {
@@ -2164,7 +2147,7 @@ mod tests {
         }
 
         sqlx::query(
-            "UPDATE run_state SET updated_at = now() - interval '10 days'
+            "UPDATE run_state SET updated_at = now() - interval '40 days'
              WHERE tenant_id = $1 AND run_id = $2",
         )
         .bind(&tenant)
@@ -2173,6 +2156,7 @@ mod tests {
         .await
         .expect("age run");
 
+        export_expired_fixture(&pool, &tenant, "user-1", &old_run).await;
         let removed = prune_runs(&pool, std::time::Duration::from_secs(86_400))
             .await
             .expect("prune");
@@ -2218,7 +2202,7 @@ mod tests {
         }
 
         sqlx::query(
-            "UPDATE run_state SET updated_at = now() - interval '10 days'
+            "UPDATE run_state SET updated_at = now() - interval '40 days'
              WHERE tenant_id = $1 AND principal = $2 AND run_id = $3",
         )
         .bind(&tenant)
@@ -2228,6 +2212,7 @@ mod tests {
         .await
         .expect("age alice");
 
+        export_expired_fixture(&pool, &tenant, "oauth:alice", &run_id).await;
         let removed = prune_runs(&pool, std::time::Duration::from_secs(86_400))
             .await
             .expect("prune");

@@ -12,11 +12,14 @@ BEGIN
     FOR target IN SELECT unnest(ARRAY[prior, recent])
     LOOP
         INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, produced_at)
-        SELECT owner_id, 'actor', 'batch', 'summary', 'produced', target::timestamp AT TIME ZONE 'UTC'
-        FROM generate_series(1,20);
+        SELECT owner_id, 'actor', 'batch', CASE WHEN n = 20 THEN 'extraction' ELSE 'summary' END,
+            'produced', target::timestamp AT TIME ZONE 'UTC'
+        FROM generate_series(1,20) AS n;
 
         SELECT jsonb_agg(jsonb_build_object('artifact_id', id,
-            'output', jsonb_build_object('summary', 'checked fixture'), 'evidence_refs', '[]'::jsonb))
+            'output', CASE WHEN kind = 'extraction' THEN '{"fields":{"count":2}}'::jsonb
+                ELSE jsonb_build_object('summary', 'checked fixture') END,
+            'evidence_refs', '[]'::jsonb))
         INTO observations FROM artifacts WHERE tenant_id = owner_id
           AND produced_at = (target::timestamp AT TIME ZONE 'UTC');
         BEGIN

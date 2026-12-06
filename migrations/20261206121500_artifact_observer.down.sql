@@ -1,0 +1,1 @@
+DROP INDEX artifacts_produced_runtime_job_idx;

@@ -18,5 +18,8 @@
   {"name":"scalar is not an object","split":"held_out","input":{"tool":"get","id":"scalar"},"record":7,"error":"response is not a single object"},
   {"name":"null is not an object","split":"held_out","input":{"tool":"get","id":"missing"},"record":null,"error":"response is not a single object"},
   {"name":"missing item array","split":"held_out","input":{"tool":"list"},"response":{"next_cursor":null},"error":"response is missing an items array"},
-  {"name":"items must be an array","split":"held_out","input":{"tool":"search","q":"fixture"},"response":{"items":{}},"error":"response is missing an items array"}
+  {"name":"items must be an array","split":"held_out","input":{"tool":"search","q":"fixture"},"response":{"items":{}},"error":"response is missing an items array"},
+  {"name":"selected fields only","split":"smoke","input":{"tool":"get","id":"fixture-1","fields":["id","count"]},"record":{"id":"fixture-1","count":2,"omitted":true},"expected":{"fields":{"count":"number","id":"string"}}},
+  {"name":"missing field is explicit","split":"held_out","input":{"tool":"get","id":"fixture-1","fields":["missing","active"]},"record":{"active":false},"expected":{"fields":{"active":"boolean","missing":null}}},
+  {"name":"nested value is represented by its type","split":"held_out","input":{"tool":"get","id":"fixture-1","fields":["nested"]},"record":{"nested":[1]},"expected":{"fields":{"nested":"array"}}}
 ]

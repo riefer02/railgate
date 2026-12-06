@@ -704,7 +704,7 @@ components:
         outcome:
           type: [string, "null"]
           maxLength: 128
-          description: A short terminal summary. Never payload contents.
+          description: A short terminal summary or a JSON-encoded field inventory without source values.
         error:
           oneOf:
             - $ref: "#/components/schemas/JobError"

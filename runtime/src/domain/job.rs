@@ -226,7 +226,6 @@ impl std::fmt::Debug for Job {
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .field("progress", &self.progress)
-            .field("outcome", &self.outcome)
             .field("error", &self.error)
             .field("attempts", &self.attempts)
             .field("lease_id", &self.lease_id)

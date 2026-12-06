@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quality review</title>
+<style>
+  body { font: 1rem/1.55 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem }
+  label { display: block }
+  input, button, select { font: inherit; padding: .3rem .45rem }
+  form { display: grid; gap: .7rem; justify-items: start }
+  fieldset { border: 0; margin: 0; padding: 0 }
+  fieldset label { display: inline-block; margin-right: .7rem }
+  section { border-top: 1px solid #aaa; padding-top: .5rem; margin-top: 1.5rem }
+  dt { font-weight: 600 }
+  dd { margin: 0 0 .65rem; overflow-wrap: anywhere }
+  .priority { color: #8c2d00 }
+  .random { color: #114d65 }
+  #status { min-height: 1.55em }
+</style>
+<script src="/quality/review.js" defer></script>
+<main>
+<h1>Quality review</h1>
+<form id="open">
+  <label>Admin token <input type="password" id="token" required autocomplete="off"></label>
+  <label>Tenant <input id="tenant" required maxlength="128"></label>
+  <label>UTC day <input id="day" type="date" required></label>
+  <button>Load assignments</button>
+</form>
+<p id="status" role="status" aria-live="polite"></p>
+<section id="assignment" hidden aria-labelledby="artifact">
+  <h2 id="artifact" tabindex="-1"></h2>
+  <p><strong id="priority" class="priority">Priority slice</strong>
+     <strong id="random" class="random">Random slice</strong></p>
+  <dl>
+    <dt>Artifact reference</dt><dd id="reference"></dd>
+    <dt>Evidence references</dt><dd id="evidence"></dd>
+    <dt>Rules</dt><dd id="rules"></dd>
+  </dl>
+  <form id="review">
+    <fieldset id="decision">
+      <legend>Decision</legend>
+      <label><input id="accept" type="radio" name="verdict" value="pass" checked> Accept</label>
+      <label><input type="radio" name="verdict" value="corrected"> Correct</label>
+    </fieldset>
+    <label>Reason code <input id="reason" required maxlength="128" pattern="[A-Za-z0-9_.:\-]+"></label>
+    <button id="save">Save and next</button>
+  </form>
+</section>
+</main>
+</html>

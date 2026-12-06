@@ -62,7 +62,7 @@ impl ReadOnlyHttpConnector {
 
     fn url(&self, request: &ToolRequest, cursor: Option<&str>) -> Result<Url, ConnectorError> {
         let mut url = match request {
-            ToolRequest::Get { id } => {
+            ToolRequest::Get { id, .. } => {
                 let path = format!("{}/{}", self.collection.trim_end_matches('/'), id);
                 self.base
                     .join(&path)
@@ -117,9 +117,9 @@ impl ReadOnlyHttpConnector {
         let idempotency = HeaderValue::from_str(idempotency_key)
             .map_err(|_| ConnectorError::Failed("idempotency key is invalid".to_owned()))?;
         request = request.header("idempotency-key", idempotency);
+        request = request.header("x-run-id", job.id.to_string());
         if let Some(provenance) = &job.provenance {
             request = request
-                .header("x-run-id", job.id.to_string())
                 .header("x-model-id", provenance.model_id.as_str())
                 .header("x-prompt-revision", provenance.prompt_revision.as_str())
                 .header("x-policy-version", provenance.policy_version.as_str());
@@ -194,6 +194,7 @@ enum ToolRequest {
     },
     Get {
         id: String,
+        fields: Option<Vec<String>>,
     },
 }
 
@@ -232,7 +233,7 @@ impl ToolRequest {
                     ));
                 }
             }
-            Self::Get { id } => {
+            Self::Get { id, fields } => {
                 if id.is_empty()
                     || id == "."
                     || id == ".."
@@ -244,6 +245,25 @@ impl ToolRequest {
                     return Err(ConnectorError::Failed(
                         "id must be 1..=128 ascii letters, digits, `-`, `_`, or `.`".to_owned(),
                     ));
+                }
+                if let Some(fields) = fields {
+                    let unique = fields
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>();
+                    if !(1..=8).contains(&fields.len())
+                        || unique.len() != fields.len()
+                        || fields.iter().any(|field| {
+                            field.is_empty()
+                                || field.len() > 32
+                                || !field
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                        })
+                    {
+                        return Err(ConnectorError::Failed(
+                            "fields must contain 1..=8 unique identifiers".to_owned(),
+                        ));
+                    }
                 }
             }
         }
@@ -374,7 +394,10 @@ impl ReadOnlyHttpConnector {
             .map_err(credential_error)?;
 
         match request {
-            ToolRequest::Get { ref id } => {
+            ToolRequest::Get {
+                ref id,
+                fields: ref selected,
+            } => {
                 let url = self.url(&request, None)?;
                 let record = self
                     .send(
@@ -388,6 +411,9 @@ impl ReadOnlyHttpConnector {
                     return Err(ConnectorError::Failed(
                         "response is not a single object".to_owned(),
                     ));
+                }
+                if let Some(selected) = selected {
+                    return extract(&record, selected).map(ConnectorOutcome::Completed);
                 }
                 Ok(ConnectorOutcome::Completed(summary(
                     include_str!("connector/get-summary.txt"),
@@ -483,6 +509,31 @@ impl ReadOnlyHttpConnector {
             }
         }
     }
+}
+
+fn extract(record: &Value, selected: &[String]) -> Result<String, ConnectorError> {
+    let mut fields = serde_json::Map::new();
+    for name in selected {
+        // Keep source field values out of the public job outcome.
+        let field_type = record
+            .get(name)
+            .map(|value| match value {
+                Value::Null => "null",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            });
+        fields.insert(name.clone(), serde_json::json!(field_type));
+    }
+    let output = serde_json::json!({"fields": fields}).to_string();
+    if output.chars().count() > 128 {
+        return Err(ConnectorError::Failed(
+            "extraction exceeds the outcome size limit".to_owned(),
+        ));
+    }
+    Ok(output)
 }
 
 fn summary(template: &str, fields: &[(&str, &str)]) -> String {

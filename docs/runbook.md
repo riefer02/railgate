@@ -352,10 +352,54 @@ If it reports a break:
    export the ledger to an append-only sink if the incident scope includes database write
    access.
 
-Ledger retention follows `DATA_AUDIT_RETENTION_DAYS` and deletes whole runs, not rows. A
-run older than the window disappears with its `run_state` and `run_tools`, so every
-retained chain starts at `seq = 1`. Reusing the same `X-Run-Id` after retention starts a
-new chain; that is deliberate, not a continuation.
+Ledger retention removes whole runs together with their state and tool
+membership. The default follows `DATA_AUDIT_RETENTION_DAYS` (90 days by
+default). A finite window has a 30-day floor. Set a tenant override with
+`admin accounting retention --tenant TENANT --days 60`.
+
+Run `admin accounting export-inputs --tenant TENANT --principal PRINCIPAL
+--run RUN_ID` to save invoice inputs and a digest for the current run head.
+The returned manifest carries the exact payload string. Recover it later
+with `admin accounting read-export --manifest UUID`. Verify the SHA-256 of
+the UTF-8 payload bytes against the digest in the `invoice.export_inputs`
+audit event. An expired run stays intact until a matching export exists.
+Look for the pruning warning and inspect `ledger_retention_refusals` for the
+run and head that were refused. Roll out the guard on every gateway replica
+before relying on it. Audit retention still applies independently.
+
+Call invoice coverage starts on the first full UTC day after the coverage
+migration. To invoice an earlier period, verify that the raw ledger and
+exports cover it, then run `admin accounting record-invoice-coverage --tenant
+TENANT --from YYYY-MM-DD --evidence-ref REFERENCE`. This records the operator's
+attestation. A longer retention policy leaves the coverage date in place.
+Previously closed invoices remain available. The retention down migration
+refuses rollback while archived call inputs are absent from the raw ledger.
+
+## Register and review runtime outputs
+
+Set `ARTIFACT_RUNTIME_DATABASE_URL` on the gateway to a dedicated runtime
+Postgres credential with SELECT access to `output_completion_feed`.
+Use `sslmode=verify-full` in production. Apply both workspaces' migrations and
+ensure every runtime tenant exists in the gateway. Finish the manual handoff
+and run `admin accounting start-registration` once to set the cutover. The
+worker bills completions recorded from that timestamp. Repeating the command
+returns the original timestamp. Preserve the existing manual workflow for
+pre-cutover outputs and keep the runtime and gateway clocks synchronized.
+
+After an outage, run `scripts/reconcile_services.py` for the affected
+completion windows. `artifact_registration_started_at` shows the cutover.
+Completion metadata survives runtime job retention, and gaps remain visible
+in `artifact_differences`. The scorer marks an expired outcome as a rules
+failure. If collection misses an in-flight registration at day close,
+rerun collection after it commits.
+
+Open `/quality/review` on the admin listener after scoring the day. Use a
+named admin token with `quality:review`, then enter the tenant and UTC date.
+Reviewer names allow letters, digits, underscore, period, colon, at sign,
+and hyphen. The page focuses each assignment in turn. Tab to the decision,
+use the arrow keys to change it, then tab to the reason code and press Enter
+to save and advance. Queue evidence
+references identify the allowed ledger attempts attached to the artifact.
 
 ## Roll back below this release
 
@@ -549,9 +593,11 @@ PostgREST.
 
 ## Operate output accounting and quality
 
-Use `admin accounting artifact` with a tenant, principal, and batch when an
-output is observed. Supply `--job-id` for runtime work and an opaque
-`--external-ref` when needed. Use `admin accounting attempt` with the same
+The observer registers eligible runtime outputs after the
+[cutover](#register-and-review-runtime-outputs). For pre-cutover or non-runtime
+outputs, use `admin accounting artifact` with a tenant, principal, and batch.
+Supply `--job-id` for runtime work and an opaque `--external-ref` when needed.
+Use `admin accounting attempt` with the same
 batch key and the source run and sequence to copy each ledger attempt.
 Link the attempt with `--artifact` when the output is known. The command
 returns the source `ledger_id` for evidence checks. Use
@@ -569,8 +615,9 @@ UTC. Use `admin accounting price` for a dated agreement and
 `admin accounting invoice` with one unit kind and a closed UTC period.
 Use `--close` to save the priced units and total while the underlying facts
 are retained. Later reads with the same period and invoice day return the
-saved invoice. If the retention window has passed and no snapshot exists,
-recover the facts from an archive before issuing an invoice.
+saved invoice. A new call invoice requires a period inside the configured
+retention window and the verified input coverage. Recover and verify historical
+facts before recording an earlier coverage date.
 For an erroneous ledger sequence, submit a correction to
 `POST /v1/ledger/corrections` with a named operator token granted
 `ledger:correct`. Use the existing ledger read endpoint to obtain the
@@ -586,14 +633,15 @@ with keys `tenant_id`, `request_id`, and `category`.
 For runtime-linked artifacts, schedule
 `python3 scripts/score_runtime_quality.py --tenant <tenant>` after midnight UTC
 with read access to both databases and the gateway admin binary available.
-The adapter uses retained successful runtime outcomes and linked ledger IDs.
+The adapter uses successful completion metadata, retained outcomes, and linked
+ledger IDs. An expired outcome receives a failing rules verdict.
 For other outputs, schedule `api-gateway admin quality score --tenant
 <tenant>` and pipe a JSON array from the deployment's output source into stdin.
-Each element needs `artifact_id` and `output`, where the reference output is
-an object with a `summary` string. Include `evidence_refs` as an array of
+Each element needs `artifact_id` and `output`. Supply an object with a `summary`
+string or a `fields` map of scalar extraction values. Include `evidence_refs` as an array of
 source ledger IDs. The nightly command rejects missing or repeated
 observations and scores yesterday by default. Use `quality queue` to read
-assignments, `quality review` for human verdicts, and `quality trend` for
+assignments, `/quality/review` or `quality review` for human verdicts, and `quality trend` for
 ninety days of coverage and rates. Keep observation payloads out of files
 and logs. Use reason codes and opaque reviewer identifiers.
 

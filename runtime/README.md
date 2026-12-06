@@ -106,6 +106,13 @@ this database.
 A claim carries a fencing token. A worker that resumes after its lease expired
 gets `LeaseLost` and cannot overwrite the live attempt's terminal state.
 
+`output_completion_feed` exposes durable job, tenant, subject, completion time,
+and output shape metadata for accounting. The runtime records this metadata in
+the terminal transaction and retains it after deleting expired jobs. Grant the
+gateway's observer SELECT on the view. See the
+[accounting runbook](../docs/runbook.md#register-and-review-runtime-outputs) for
+the registration cutover.
+
 ## Approval workflow
 
 `domain/approval.rs` and `store/approval.rs` implement immutable action intents,
@@ -195,6 +202,7 @@ enabled by `RUNTIME_CONNECTOR_BASE_URL`; without it the runtime uses
 {"tool":"list","limit":50}
 {"tool":"search","q":"needle","limit":50}
 {"tool":"get","id":"record-1"}
+{"tool":"get","id":"record-1","fields":["id","active"]}
 ```
 
 The upstream is the configured origin plus `RUNTIME_CONNECTOR_COLLECTION_PATH`.
@@ -203,6 +211,12 @@ cursor becomes a durable checkpoint and the next page is fetched on resume; the
 connector never accumulates all pages in memory. `get` appends a validated id to
 the collection path. There is no caller-supplied host, path, method, or redirect:
 the client is GET-only and follows no redirects.
+
+With `fields`, `get` returns a structured inventory inside the outcome string.
+For example, `{"fields":{"active":"boolean","id":"string"}}` describes the
+source fields without copying their values. A missing field uses JSON null.
+An existing null field uses the string `"null"`. A request can select up to eight
+unique identifiers and the result must fit in the 128-character outcome.
 
 `RUNTIME_CONNECTOR_TOKEN` must be a dedicated read-only service credential. The
 connector sends it as `Authorization: Bearer …` and also sends an

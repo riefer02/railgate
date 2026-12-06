@@ -119,15 +119,10 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
             config.data_audit.retention,
         ))
     });
-    // The ledger follows the data-audit retention window. It is a separate
-    // table with a separate writer, but a second knob would only invite the
-    // two windows to disagree in an incident review.
-    let ledger_retention_task = (!config.data_audit.retention.is_zero()).then(|| {
-        tokio::spawn(crate::ledger::run_retention(
-            maintenance.clone(),
-            config.data_audit.retention,
-        ))
-    });
+    let ledger_retention_task = tokio::spawn(crate::ledger::run_retention(
+        maintenance.clone(),
+        config.data_audit.retention,
+    ));
 
     let mut revocation_task = None;
 
@@ -160,6 +155,12 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
     ));
 
     let outbox_task = tokio::spawn(admin::run_outbox(maintenance.clone()));
+    let artifact_task = config
+        .database
+        .artifact_runtime_url
+        .as_ref()
+        .map(|url| admin::accounting::observer::spawn(maintenance.clone(), url))
+        .transpose()?;
 
     seed_development_key(config, &admin).await?;
 
@@ -276,13 +277,14 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
     }
 
     outbox_task.abort();
+    if let Some(task) = artifact_task {
+        task.abort();
+    }
     audit_task.abort();
     if let Some(task) = data_retention_task {
         task.abort();
     }
-    if let Some(task) = ledger_retention_task {
-        task.abort();
-    }
+    ledger_retention_task.abort();
     if let Some(task) = data_audit_task {
         // Let the audit writer drain the queue before exit. The app (and the
         // sink's last sender) is dropped when `run_server` returns. Use most of
