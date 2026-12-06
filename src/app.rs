@@ -140,7 +140,7 @@ fn cors_layer(config: &Config) -> Option<CorsLayer> {
 
     use axum::http::{Method, header::HeaderName};
 
-    let headers = vec![
+    let mut headers = vec![
         header::AUTHORIZATION,
         header::CONTENT_TYPE,
         header::ACCEPT,
@@ -155,6 +155,7 @@ fn cors_layer(config: &Config) -> Option<CorsLayer> {
         // send it and to read the echo back.
         HeaderName::from_static("x-run-id"),
     ];
+    headers.extend(crate::audit::PROVENANCE_HEADERS.map(|(name, _)| HeaderName::from_static(name)));
 
     let exposed = vec![
         header::WWW_AUTHENTICATE,

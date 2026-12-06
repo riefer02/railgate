@@ -11,7 +11,9 @@ without labels retain unknown provenance. Enable the labels after all replicas
 have upgraded. The labels describe the deployed configuration and rely on
 operators to keep it accurate. The reference connector executes a deterministic
 read and summary. A label does not attest to an external model invocation.
-Provenance is outside ledger and approval hash material.
+The reference connector sends the admission labels and job ID with its requests.
+The gateway treats header labels as assertions. Its ledger hash covers those
+labels through audit detail. Runtime labels stay outside the approval hash.
 
 ## 2. Artifact costs
 
@@ -23,7 +25,8 @@ Registration is independent of dispatch and late registration can place an
 artifact in a later billing window. A stable external reference prevents
 duplicate registrations in the artifact namespace. With no reference, confirm
 whether a prior registration succeeded before retrying. Ledger coordinates,
-decisions, and recorded costs are copied before retention. An attempt can
+decisions, recorded costs, and asserted provenance labels are copied before
+retention. An attempt can
 belong to a batch without a resulting artifact. An attempt with a known
 output can be linked to that output.
 

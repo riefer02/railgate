@@ -399,6 +399,33 @@ deletes whole runs so every retained chain is complete. The chain is unkeyed and
 the same database; see [`docs/adr/0007-call-ledger.md`](docs/adr/0007-call-ledger.md) for
 what it does and does not detect.
 
+### Model and prompt provenance
+
+The reference runtime connector sends the job's admitted model ID, prompt revision,
+and tool policy version using `X-Model-Id`, `X-Prompt-Revision`, and
+`X-Policy-Version`. It sends the job ID as `X-Run-Id` for correlation.
+Gateway callers can supply any of the three labels. Each must start with an ASCII
+letter or digit, use at most 128 characters from `A-Z a-z 0-9 . _ : / @ + -`, and
+appear only once. Use opaque identifiers. The gateway marks the labels
+`asserted` in audit detail and copies them into artifact accounting with the
+ledger attempt. The runtime's job record holds the deployment configuration for
+artifacts linked by tenant and runtime job ID.
+
+For a seeded tenant, show recorded admission costs and counts by model and prompt.
+
+```sh
+cargo run --quiet -- admin accounting attribution --tenant "$TENANT"
+```
+
+Append `--artifact "$ARTIFACT_ID"` to inspect one artifact's linked attempts.
+The admin listener serves the same report at
+`GET /v1/accounting/attribution?tenant=<tenant>` with `audit:read` and an optional
+`artifact` query parameter. Both return a page of groups. Pass `next_cursor`
+back as `--cursor` or `cursor` to continue. The report uses retained MCP ledger attempts and
+copies saved by `admin accounting attempt`. A null label means unknown. A
+runtime-only artifact can be traced through its job record. Reference connector
+HTTP reads only produce a request audit event when routed through the gateway.
+
 ## Protection
 
 - **Rate limits**: token buckets per client IP (before authentication), per tenant,

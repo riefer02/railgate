@@ -95,6 +95,7 @@ impl ReadOnlyHttpConnector {
 
     async fn send(
         &self,
+        job: &Job,
         url: Url,
         idempotency_key: &str,
         credential: Option<&ConnectorCredential>,
@@ -116,6 +117,13 @@ impl ReadOnlyHttpConnector {
         let idempotency = HeaderValue::from_str(idempotency_key)
             .map_err(|_| ConnectorError::Failed("idempotency key is invalid".to_owned()))?;
         request = request.header("idempotency-key", idempotency);
+        if let Some(provenance) = &job.provenance {
+            request = request
+                .header("x-run-id", job.id.to_string())
+                .header("x-model-id", provenance.model_id.as_str())
+                .header("x-prompt-revision", provenance.prompt_revision.as_str())
+                .header("x-policy-version", provenance.policy_version.as_str());
+        }
 
         let response = request.send().await.map_err(|error| {
             ConnectorError::Transient(format!("connector request failed: {}", error.without_url()))
@@ -370,6 +378,7 @@ impl ReadOnlyHttpConnector {
                 let url = self.url(&request, None)?;
                 let record = self
                     .send(
+                        job,
                         url,
                         &format!("{idempotency_namespace}:get:{id}"),
                         credential.as_ref(),
@@ -410,7 +419,7 @@ impl ReadOnlyHttpConnector {
                     crate::domain::approval::hex(&digest)
                 );
                 let page = self
-                    .send(url, &idempotency, credential.as_ref())
+                    .send(job, url, &idempotency, credential.as_ref())
                     .await?;
                 let items = page
                     .get("items")

@@ -76,6 +76,7 @@ pub(crate) fn router(
         .route("/v1/runs/{run_id}/ledger", get(list_run_ledger))
         .route("/v1/ledger/corrections", post(correct_ledger))
         .route("/v1/ledger/corrections/{id}", get(ledger_correction))
+        .route("/v1/accounting/attribution", get(attribution))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             enforce_admin_deadline,
@@ -1327,6 +1328,38 @@ async fn correct_ledger(
                 .await?,
         ),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttributionQuery {
+    tenant: String,
+    artifact: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+async fn attribution(
+    State(state): State<AdminState>,
+    Extension(actor): Extension<Actor>,
+    ApiQuery(query): ApiQuery<AttributionQuery>,
+) -> Result<Json<ListResponse<super::accounting::AttributionGroup>>, AppError> {
+    actor.require(AdminScope::AuditRead)?;
+    let artifact = query
+        .artifact
+        .as_deref()
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|_| AppError::bad_request("invalid artifact ID"))?;
+    let page = PageRequest::new(query.limit, query.cursor)?;
+    let groups = state
+        .service
+        .attribution(&query.tenant, artifact, page)
+        .await?;
+    Ok(Json(ListResponse::from_page(
+        groups,
+        std::convert::identity,
+    )))
 }
 
 async fn ledger_correction(

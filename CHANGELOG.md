@@ -8,6 +8,9 @@ versions follow [Semantic Versioning](https://semver.org).
 ### Added
 
 - Runtime execution provenance and a fixture gate for reference output quality.
+- The reference connector carries admitted execution labels on its requests.
+  The gateway records asserted labels on ledger attempts and artifact copies,
+  with an admin CLI and HTTP cost report by model and prompt revision.
 - Artifact cost rollups, dated unit pricing, an opt-in principal spend ceiling,
   cross-service reconciliation, chained ledger corrections, and daily review sampling.
 - Optional issuer-bound run IDs and a configured cost cap for gateway tool calls.

@@ -266,6 +266,7 @@ pub(crate) enum CursorKind {
     Audit,
     DataAudit,
     Ledger,
+    Attribution,
 }
 
 impl CursorKind {
@@ -279,6 +280,7 @@ impl CursorKind {
             Self::Audit => "audit",
             Self::DataAudit => "data-audit",
             Self::Ledger => "ledger",
+            Self::Attribution => "attribution",
         }
     }
 }

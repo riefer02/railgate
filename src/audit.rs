@@ -97,6 +97,24 @@ impl DataAuditEntry {
     }
 }
 
+pub(crate) const PROVENANCE_HEADERS: [(&str, &str); 3] = [
+    ("x-model-id", "model_id"),
+    ("x-prompt-revision", "prompt_revision"),
+    ("x-policy-version", "policy_version"),
+];
+
+/// Match the runtime's admission labels, including namespaced model IDs.
+pub(crate) fn is_provenance_id(value: &str) -> bool {
+    value.len() <= 128
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:/@+-".contains(&byte))
+}
+
 /// One request's audit state, filled as the pipeline learns more.
 #[derive(Default)]
 pub(crate) struct AuditDraft {
@@ -110,6 +128,7 @@ pub(crate) struct AuditDraft {
     decision: Option<&'static str>,
     token_id: Option<String>,
     asserted: std::collections::BTreeMap<String, String>,
+    asserted_provenance: std::collections::BTreeMap<&'static str, String>,
     run_id: Option<String>,
     runtime_admission: Option<(uuid::Uuid, bool)>,
     /// The first sequence rule that denied a call in this request. Absent for
@@ -152,6 +171,13 @@ impl AuditDraft {
         self.asserted = asserted.clone();
     }
 
+    pub(crate) fn asserted_provenance(
+        &mut self,
+        labels: std::collections::BTreeMap<&'static str, String>,
+    ) {
+        self.asserted_provenance = labels;
+    }
+
     /// A caller-supplied correlation id, distinct from the request id the
     /// gateway mints: this one is how the caller joins its own logs to ours.
     pub(crate) fn run_id(&mut self, run_id: Option<&str>) {
@@ -182,7 +208,7 @@ impl AuditDraft {
         self.runtime_admission = Some((id, created));
     }
 
-    /// The remaining free-form detail: configured claims only. Run, rule,
+    /// The remaining free-form detail: claims and provenance. Run, rule,
     /// and trace ids are typed fields on the event and the ledger row.
     pub(crate) fn detail(&self) -> serde_json::Value {
         let mut detail = serde_json::Map::new();
@@ -192,6 +218,11 @@ impl AuditDraft {
                 "claims".to_owned(),
                 serde_json::to_value(&self.asserted).unwrap_or_default(),
             );
+        }
+        if !self.asserted_provenance.is_empty() {
+            let mut provenance = serde_json::json!(self.asserted_provenance);
+            provenance["source"] = serde_json::json!("asserted");
+            detail.insert("provenance".to_owned(), provenance);
         }
         if let Some((job_id, created)) = self.runtime_admission {
             detail.insert(

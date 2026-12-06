@@ -421,6 +421,7 @@ fn outbound_headers(
 fn is_dropped_request_header(name: &str, connection_tokens: &[String]) -> bool {
     HOP_BY_HOP.contains(&name)
         || GATEWAY_OWNED_REQUEST.contains(&name)
+        || is_provenance_header(name)
         || TRACE_HEADERS.contains(&name)
         || FORWARDED_HEADERS.contains(&name)
         || FORWARDED_PREFIXES
@@ -429,6 +430,12 @@ fn is_dropped_request_header(name: &str, connection_tokens: &[String]) -> bool {
         || connection_tokens
             .iter()
             .any(|token| token == name)
+}
+
+fn is_provenance_header(name: &str) -> bool {
+    crate::audit::PROVENANCE_HEADERS
+        .iter()
+        .any(|(header, _)| *header == name)
 }
 
 /// RFC 7230: headers named by `Connection` are hop-by-hop too.
@@ -799,6 +806,7 @@ fn inbound_headers(headers: &HeaderMap) -> HeaderMap {
 
         if HOP_BY_HOP.contains(&name_str)
             || GATEWAY_OWNED_RESPONSE.contains(&name_str)
+            || is_provenance_header(name_str)
             || name_str.starts_with("access-control-")
             || connection_tokens
                 .iter()

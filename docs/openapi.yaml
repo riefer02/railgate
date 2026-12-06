@@ -535,6 +535,53 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/accounting/attribution:
+    get:
+      tags: [audit]
+      summary: Read recorded cost and attempt counts by model and prompt
+      description: |
+        Requires `audit:read`. Includes retained call ledger rows and copied
+        artifact attempts, counting each source ledger row once. Labels come
+        from caller assertions. Null identifies an unknown label.
+      parameters:
+        - name: tenant
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: artifact
+          in: query
+          description: Include only attempts linked to this artifact.
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of groups ordered by model ID and prompt revision, with nulls first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AttributionGroup"
+                  next_cursor:
+                    type: [string, "null"]
+                    description: Null when the report ends.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /v1/ledger/corrections:
     post:
       tags: [audit]
@@ -1102,7 +1149,29 @@ components:
           type: [string, "null"]
         detail:
           type: object
+          description: Caller-supplied execution labels appear under `provenance` with `source` set to `asserted`.
           additionalProperties: true
+    AttributionGroup:
+      type: object
+      required: [model_id, prompt_revision, attempts, artifacts, cost_micros]
+      properties:
+        model_id:
+          type: [string, "null"]
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
+        prompt_revision:
+          type: [string, "null"]
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$'
+        attempts:
+          type: integer
+          minimum: 1
+        artifacts:
+          type: integer
+          minimum: 0
+          description: Distinct linked artifact IDs within this group's attempts.
+        cost_micros:
+          type: string
+          pattern: '^[0-9]+$'
+          description: Exact sum of recorded admission charges in micros.
     DataAuditList:
       type: object
       required: [items]

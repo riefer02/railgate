@@ -1454,6 +1454,57 @@ async fn a_saturated_upstream_sheds_load_with_retry_after() {
 }
 
 #[tokio::test]
+async fn invalid_provenance_headers_are_rejected_before_dispatch() {
+    let upstream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    let (app, token) = testing::app_with(
+        &testing::config(),
+        &upstream.uri(),
+        std::time::Duration::from_secs(1),
+    );
+    let uri = "/swapi/people/1";
+    let allowed = app
+        .clone()
+        .oneshot(testing::authorized(uri, &token))
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), StatusCode::OK);
+    for headers in [
+        vec![("x-model-id", "m".repeat(129))],
+        vec![("x-prompt-revision", "has spaces".to_owned())],
+        vec![("x-policy-version", String::new())],
+        vec![
+            ("x-model-id", "first".to_owned()),
+            ("x-model-id", "second".to_owned()),
+        ],
+    ] {
+        let mut request = testing::authorized(uri, &token);
+        for (name, value) in headers {
+            request
+                .headers_mut()
+                .append(name, value.parse().unwrap());
+        }
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        upstream
+            .received_requests()
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn the_run_id_is_echoed_and_validated() {
     let upstream = wiremock::MockServer::start().await;
 
@@ -2107,6 +2158,9 @@ async fn a_sequence_denial_writes_a_ledger_row_and_never_reaches_the_upstream() 
             .uri("/swapi")
             .header("authorization", format!("Bearer {token}"))
             .header("x-run-id", run_id.clone())
+            .header("x-model-id", "reference/model-v1")
+            .header("x-prompt-revision", "summary-v2")
+            .header("x-policy-version", "tools-v3")
             .header("content-type", "application/json")
             .body(Body::from(body.clone()))
             .unwrap()
@@ -2158,6 +2212,21 @@ async fn a_sequence_denial_writes_a_ledger_row_and_never_reaches_the_upstream() 
     assert_eq!(rows[1].seq, 2);
     assert_eq!(rows[1].decision, "deny");
     assert_eq!(rows[1].rule.as_deref(), Some("max_calls"));
+    let provenance = serde_json::json!({
+        "source": "asserted",
+        "model_id": "reference/model-v1",
+        "prompt_revision": "summary-v2",
+        "policy_version": "tools-v3",
+    });
+    assert_eq!(rows[0].detail["provenance"], provenance);
+    assert_eq!(rows[1].detail["provenance"], provenance);
+    let requests = upstream
+        .received_requests()
+        .await
+        .unwrap();
+    for name in ["x-model-id", "x-prompt-revision", "x-policy-version"] {
+        assert!(!requests[0].headers.contains_key(name));
+    }
 
     let report = crate::ledger::verify_run(
         &pool,
@@ -2170,6 +2239,7 @@ async fn a_sequence_denial_writes_a_ledger_row_and_never_reaches_the_upstream() 
     let events = recorder.events();
     let denied = events.last().expect("denial audited");
     assert_eq!(denied.decision, "deny");
+    assert_eq!(denied.detail["provenance"], provenance);
     assert_eq!(denied.sequence_rule.as_deref(), Some("max_calls"));
 
     crate::ledger::delete_run_for_test(&pool, "tenant-in-memory", &run_id).await;

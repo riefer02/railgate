@@ -56,6 +56,157 @@ fn call(cost_micros: u64) -> LedgerCall {
 }
 
 #[tokio::test]
+async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_retention() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use std::{sync::Arc, time::Duration};
+    use tower::ServiceExt;
+
+    let Some((pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+    let mut context = call_context(&key, "provenance");
+    context.detail = json!({"provenance": {
+        "source": "asserted", "model_id": "reference/model-v1",
+        "prompt_revision": "summary-v2", "policy_version": "tools-v3",
+    }});
+    ledger::record_calls(
+        &pool,
+        &SequencePolicy::default(),
+        &context,
+        &[call(60), call(40)],
+    )
+    .await
+    .unwrap();
+    let artifact = service
+        .register_artifact(
+            &actor,
+            &key,
+            "summary",
+            ArtifactStatus::Produced,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    service
+        .record_artifact_attempt(&actor, &key, "provenance", 1, Some(artifact))
+        .await
+        .unwrap();
+    context.detail = json!({});
+    ledger::record_calls(&pool, &SequencePolicy::default(), &context, &[call(5)])
+        .await
+        .unwrap();
+
+    let app = super::super::http::router(
+        Arc::new(service),
+        Arc::new(vec![crate::config::AdminToken {
+            name: "auditor".to_owned(),
+            token: crate::config::SecretString::new("auditor-token-0123"),
+            scopes: ["audit:read".to_owned()].into(),
+        }]),
+        Duration::from_secs(5),
+        Arc::new(crate::net::TrustedProxies::default()),
+        0,
+    );
+    let uri = format!("/v1/accounting/attribution?tenant={}", key.tenant);
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("authorization", "Bearer auditor-token-0123")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        }
+    };
+    let response = get(format!("{uri}&limit=1")).await;
+    assert_eq!(
+        response["items"],
+        json!([{
+            "model_id": null, "prompt_revision": null,
+            "attempts": 1, "artifacts": 0, "cost_micros": "5",
+        }]),
+    );
+    let cursor = response["next_cursor"]
+        .as_str()
+        .unwrap();
+    let response = get(format!("{uri}&limit=1&cursor={cursor}")).await;
+    assert_eq!(
+        response,
+        json!({"items": [{
+            "model_id": "reference/model-v1", "prompt_revision": "summary-v2",
+            "attempts": 2, "artifacts": 1, "cost_micros": "100",
+        }], "next_cursor": null})
+    );
+
+    let expected = (
+        "reference/model-v1".to_owned(),
+        "summary-v2".to_owned(),
+        "tools-v3".to_owned(),
+    );
+    for query in [
+        "SELECT model_id, prompt_revision, policy_version FROM call_ledger WHERE tenant_id = $1 AND seq = 1",
+        "SELECT model_id, prompt_revision, policy_version FROM artifact_attempts WHERE tenant_id = $1 AND seq = 1",
+    ] {
+        let fields: (String, String, String) = sqlx::query_as(query)
+            .bind(&key.tenant)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(fields, expected);
+    }
+    let invalid = sqlx::query(
+        "UPDATE artifact_attempts SET policy_version = 'bad version' WHERE tenant_id = $1",
+    )
+    .bind(&key.tenant)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        invalid
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("23514"),
+    );
+    let source: String = sqlx::query_scalar(
+        "SELECT detail->>'provenance_source' FROM audit_events
+         WHERE action = 'artifact.record_attempt' AND detail->>'tenant_id' = $1",
+    )
+    .bind(&key.tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(source, "asserted");
+
+    ledger::delete_run_for_test(&pool, &key.tenant, "provenance").await;
+    let response = get(format!("{uri}&artifact={artifact}")).await;
+    assert_eq!(
+        response,
+        json!({"items": [{
+            "model_id": "reference/model-v1", "prompt_revision": "summary-v2",
+            "attempts": 1, "artifacts": 1, "cost_micros": "60",
+        }], "next_cursor": null})
+    );
+    println!("Seeded attribution tenant: {}", key.tenant);
+}
+
+#[tokio::test]
 async fn artifacts_preserve_attempt_gaps_and_known_cost_after_ledger_retention() {
     let Some((pool, service, actor, key)) = fixture().await else {
         return;

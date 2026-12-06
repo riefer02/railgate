@@ -144,6 +144,41 @@ impl CredentialProvider for FixedProvider {
 }
 
 #[tokio::test]
+async fn reference_reads_send_the_admitted_jobs_provenance() {
+    let app = Router::new().route(
+        "/records/{id}",
+        get(|headers: HeaderMap| async move {
+            for (name, expected) in [
+                ("x-run-id", "00000000-0000-0000-0000-000000000000"),
+                ("x-model-id", "reference/model-v1"),
+                ("x-prompt-revision", "summary-v2"),
+                ("x-policy-version", "tools-v3"),
+            ] {
+                if headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    != Some(expected)
+                {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+            }
+            Json(json!({"id": "one"})).into_response()
+        }),
+    );
+    let connector = connector(serve(app).await);
+    let mut job = job(json!({"tool":"get","id":"one"}), None);
+    job.provenance = Some(crate::domain::job::Provenance {
+        model_id: "reference/model-v1".to_owned(),
+        prompt_revision: "summary-v2".to_owned(),
+        policy_version: "tools-v3".to_owned(),
+    });
+    connector
+        .run(&job)
+        .await
+        .expect("provenance sent");
+}
+
+#[tokio::test]
 async fn a_provider_is_asked_once_per_connector_run() {
     let app = Router::new().route(
         "/records/{id}",

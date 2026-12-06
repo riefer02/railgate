@@ -5,13 +5,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::{
+    collections::BTreeMap,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Instant,
 };
 
 use crate::{
-    audit::AuditDraft,
+    audit::{AuditDraft, PROVENANCE_HEADERS, is_provenance_id},
     auth,
     error::AppError,
     ledger::{self, LedgerCall, LedgerContext, LedgerDecision, LedgerError, RunKey},
@@ -190,6 +191,8 @@ async fn handle(
             _ => AppError::Forbidden,
         });
     }
+
+    audit.asserted_provenance(provenance_headers(request.headers())?);
 
     let (mut request, filter_tools, batch_denials) = match apply_tool_policy(
         state,
@@ -806,8 +809,23 @@ fn bound_run_id<'a>(
     Ok(Some(granted))
 }
 
-/// Reads a header that must occur at most once. Duplicate values are
-/// ambiguous and therefore rejected on an enforcing route.
+fn provenance_headers(headers: &HeaderMap) -> Result<BTreeMap<&'static str, String>, AppError> {
+    let mut labels = BTreeMap::new();
+    for (header, field) in PROVENANCE_HEADERS {
+        let Some(value) = single_header(headers, header)? else {
+            continue;
+        };
+        if !is_provenance_id(&value) {
+            return Err(AppError::bad_request(format!(
+                "`{header}` must be a 1-128 character provenance identifier"
+            )));
+        }
+        labels.insert(field, value);
+    }
+    Ok(labels)
+}
+
+/// Reads a header that must occur at most once.
 fn single_header(headers: &HeaderMap, name: &str) -> Result<Option<String>, AppError> {
     let mut values = headers.get_all(name).iter();
 

@@ -3,7 +3,11 @@
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
-use super::{Actor, AdminError, AdminService, audit};
+use super::{
+    Actor, AdminError, AdminService, CursorKind, Page, PageRequest, audit, decode_cursor,
+    encode_cursor, finish_page, invalid_cursor,
+};
+use crate::audit::is_provenance_id;
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +46,15 @@ pub(crate) struct InvoicePeriod {
     through: String,
     #[arg(long)]
     invoice_day: String,
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+pub(super) struct AttributionGroup {
+    model_id: Option<String>,
+    prompt_revision: Option<String>,
+    attempts: i64,
+    artifacts: i64,
+    cost_micros: String,
 }
 
 impl UnitKind {
@@ -92,6 +105,18 @@ pub(crate) enum AccountingCommand {
     Report {
         #[command(flatten)]
         key: BatchKey,
+    },
+    /// Print recorded attempts and cost grouped by model and prompt revision.
+    Attribution {
+        #[arg(long)]
+        tenant: String,
+        /// Limit the report to attempts linked to this artifact.
+        #[arg(long)]
+        artifact: Option<uuid::Uuid>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Set a principal's daily spend ceiling starting tomorrow UTC.
     SpendLimit {
@@ -154,6 +179,17 @@ impl AdminService {
                 json!({"ledger_id": ledger_id})
             }
             AccountingCommand::Report { key } => self.artifact_report(&key).await?,
+            AccountingCommand::Attribution {
+                tenant,
+                artifact,
+                limit,
+                cursor,
+            } => {
+                let page = self
+                    .attribution(&tenant, artifact, PageRequest::new(limit, cursor)?)
+                    .await?;
+                json!({"items": page.items, "next_cursor": page.next_cursor})
+            }
             AccountingCommand::SpendLimit {
                 tenant,
                 principal,
@@ -273,16 +309,18 @@ impl AdminService {
             .begin()
             .await
             .map_err(AdminError::Store)?;
-        let result: Option<String> = sqlx::query_scalar(
+        let result: Option<(String, bool)> = sqlx::query_as(
             "INSERT INTO artifact_attempts
-             (ledger_id, tenant_id, principal, run_id, seq, batch_id, artifact_id, occurred_at, decision, cost_micros)
-             SELECT id, tenant_id, principal, run_id, seq, $5, $6::text::uuid, occurred_at, decision, cost_micros
+             (ledger_id, tenant_id, principal, run_id, seq, batch_id, artifact_id, occurred_at, decision, cost_micros,
+              model_id, prompt_revision, policy_version)
+             SELECT id, tenant_id, principal, run_id, seq, $5, $6::text::uuid, occurred_at, decision, cost_micros,
+                    model_id, prompt_revision, policy_version
              FROM call_ledger WHERE tenant_id = $1 AND principal = $2 AND run_id = $3 AND seq = $4
-             RETURNING ledger_id::text",
+             RETURNING ledger_id::text, coalesce(model_id, prompt_revision, policy_version) IS NOT NULL",
         )
         .bind(&key.tenant).bind(&key.principal).bind(run).bind(seq).bind(&key.batch)
         .bind(artifact.map(|id| id.to_string())).fetch_optional(&mut *transaction).await.map_err(AdminError::Store)?;
-        let Some(ledger_id) = result else {
+        let Some((ledger_id, asserted)) = result else {
             return Err(AdminError::NotFound {
                 entity: "ledger attempt",
                 id: format!("{run}:{seq}"),
@@ -296,6 +334,7 @@ impl AdminService {
             &json!({
                 "tenant_id": key.tenant, "principal": key.principal, "run_id": run,
                 "seq": seq, "artifact_id": artifact.map(|id| id.to_string()),
+                "provenance_source": if asserted { "asserted" } else { "unknown" },
             }),
         )
         .await
@@ -305,6 +344,78 @@ impl AdminService {
             .await
             .map_err(AdminError::Store)?;
         Ok(ledger_id)
+    }
+
+    pub(super) async fn attribution(
+        &self,
+        tenant: &str,
+        artifact: Option<uuid::Uuid>,
+        page: PageRequest,
+    ) -> Result<Page<AttributionGroup>, AdminError> {
+        super::validate_id("tenant", tenant)?;
+        // Empty strings sort unknown labels first and are reserved for that
+        // use because the write path rejects empty identifiers.
+        let (after_model, after_prompt) = match page.cursor() {
+            Some(cursor) => {
+                let [model, prompt]: [String; 2] =
+                    decode_cursor(CursorKind::Attribution, cursor, 2)?
+                        .try_into()
+                        .map_err(|_| invalid_cursor())?;
+                if [&model, &prompt]
+                    .into_iter()
+                    .any(|part| !part.is_empty() && !is_provenance_id(part))
+                {
+                    return Err(invalid_cursor());
+                }
+                (Some(model), Some(prompt))
+            }
+            None => (None, None),
+        };
+        let groups = sqlx::query_as(
+            r#"WITH attempts AS (
+                SELECT model_id, prompt_revision, cost_micros, artifact_id
+                FROM artifact_attempts
+                WHERE tenant_id = $1 AND ($2::text IS NULL OR artifact_id = $2::text::uuid)
+                UNION ALL
+                SELECT model_id, prompt_revision, cost_micros, NULL::uuid
+                FROM call_ledger l
+                WHERE tenant_id = $1 AND $2::text IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM artifact_attempts t WHERE t.ledger_id = l.id
+                )
+            )
+            SELECT model_id, prompt_revision, count(*) AS attempts,
+                   count(DISTINCT artifact_id) AS artifacts, sum(cost_micros)::text AS cost_micros
+            FROM attempts
+            WHERE $3::text IS NULL OR
+                (coalesce(model_id, '') COLLATE "C", coalesce(prompt_revision, '') COLLATE "C") > ($3, $4)
+            GROUP BY model_id, prompt_revision
+            ORDER BY coalesce(model_id, '') COLLATE "C", coalesce(prompt_revision, '') COLLATE "C"
+            LIMIT $5"#,
+        )
+        .bind(tenant)
+        .bind(artifact.map(|id| id.to_string()))
+        .bind(after_model)
+        .bind(after_prompt)
+        .bind(i64::from(page.limit) + 1)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(AdminError::Store)?;
+        Ok(finish_page(
+            groups,
+            page.limit,
+            |group: &AttributionGroup| {
+                encode_cursor(
+                    CursorKind::Attribution,
+                    &[
+                        group.model_id.as_deref().unwrap_or(""),
+                        group
+                            .prompt_revision
+                            .as_deref()
+                            .unwrap_or(""),
+                    ],
+                )
+            },
+        ))
     }
 
     async fn artifact_report(&self, key: &BatchKey) -> Result<Value, AdminError> {
