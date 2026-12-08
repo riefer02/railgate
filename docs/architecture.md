@@ -313,7 +313,7 @@ make them wrong:
 - 0010 runtime substrate and repository layout (separate service, Postgres state machine)
 - 0011 independent Cargo workspaces per service (separate lockfiles and gates)
 - 0012 action-bound human approvals (admission, decisions, per-item decisions, revocation/expiry/outcomes, dashboard, retention, checkpoint wired)
-- 0013 job-scoped connector credentials (accepted; the production provider waits on the first write connector)
+- 0013 job-scoped connector credential contract (generic IdP-backed exchange remains open)
 - 0014 signed call-ledger anchors and prune tombstones
 - 0015 release and recovery (image provenance, rollback, retention)
 - 0016 output quality and accounting (sampling, human review, invoices, artifact accounting)

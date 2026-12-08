@@ -221,7 +221,7 @@ archive.
 | Call ledger / run state | shared Postgres, per run | Gateway |
 | Control audit / outbox | shared Postgres | Gateway |
 | Runtime jobs | shared runtime Postgres | Runtime |
-| Runtime approvals | shared runtime Postgres, immutable | Runtime |
+| Runtime approvals | shared runtime Postgres, append-only decisions and outcomes | Runtime |
 | Runtime leases / attempts | job columns in the runtime DB | Runtime |
 | Runtime metrics | per process | Runtime |
 | Evidence envelope | language-neutral schema | Both (shared contract) |
@@ -239,8 +239,8 @@ archive.
 - The runtime validates access tokens against a cached JWKS; issuer, audience,
   leeway, and claim names are configuration. The read-only reference connector is
   enabled by configuration; the egress proxy is not wired.
-- Approvals are wired for admission, decision, per-item decision, revocation, expiry,
-  outcome, dashboard, retention, and the connector checkpoint. A real write connector
-  still needs a deployment scope policy and audit review.
+- The PostgREST note write records its target receipt in runtime evidence. Independent
+  archive verification requires sealing journal windows before retention and holding
+  the archive key separately. [Runtime evidence verification](record-note-tool.md#seal-and-verify-runtime-evidence)
 - Contract tests assert required fields; they are not a full JSON Schema
   validator.

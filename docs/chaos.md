@@ -85,11 +85,14 @@ five minutes. `just alerts-check` exercises its firing and clearing.
   is visible to the data plane after the refresh interval; smoke tests wait for
   it rather than racing.
 
+The chaos upstream simulates target idempotency with its own effect ledger.
+The separate `just test-record-note-recovery` check exercises target idempotency,
+lost confirmation, and restore with PostgREST.
+[Record-note recovery](record-note-tool.md#reconcile-a-lost-confirmation)
+
 ## Not yet covered
 
 - Alert-rule **firing**; the stack proves scrape and rule loading, not the
   notification path.
 - Approval retention across a job with an aged approval row; job retention is
   exercised end to end, approval retention is covered by the DB tests.
-- A real write connector's target-system idempotency. The chaos upstream
-  simulates the boundary contract with its own effect ledger.

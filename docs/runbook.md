@@ -538,6 +538,60 @@ recovery point. Measure time until the configured-target canary passes and
 the newest transaction recovered on each database. Compare those results with
 the deployment's chosen recovery targets before enabling write connectors.
 
+### Rehearse ledger retention against a backup
+
+Use a recent backup from the deployment in an isolated database pair. Keep the
+independent ledger manifest, its pinned tip, and the runtime evidence archive
+with the recovery record. To capture a logical backup pair for the drill, pause
+submissions and drain writers first if the expected result needs matching
+cross-service history. Use Postgres service entries for the source and empty drill
+databases and inject their credentials separately from the shell commands.
+
+```bash
+umask 077
+pg_dump --dbname=service=gateway-source --format=custom --file="$BACKUP_DIR/gateway.dump"
+pg_dump --dbname=service=runtime-source --format=custom --file="$BACKUP_DIR/runtime.dump"
+pg_restore --dbname=service=gateway-drill --exit-on-error --single-transaction \
+  --no-owner --no-privileges "$BACKUP_DIR/gateway.dump"
+pg_restore --dbname=service=runtime-drill --exit-on-error --single-transaction \
+  --no-owner --no-privileges "$BACKUP_DIR/runtime.dump"
+psql --dbname=service=runtime-drill -X -v ON_ERROR_STOP=1 \
+  -f scripts/rebase-runtime-approval-feed.sql
+```
+
+The restore commands target empty databases that the operator has already
+created. Use the drill database URLs for the CLI and evidence tools. With the
+manifest key and independent tip available, check the restored gateway.
+
+```bash
+DATABASE_URL="$DRILL_GATEWAY_DATABASE_URL" api-gateway admin audit verify \
+  --anchors "$DRILL_MANIFEST" --manifest-tip "$SAVED_MANIFEST_TIP"
+```
+
+At a matching recovery point, the restored runs report `ok` and already
+retained tombstones report `pruned`. Account for any later manifest entries
+before running retention. Configure a writable copy of the manifest for the
+isolated drill. Select an expired run whose last call has been anchored and
+export invoice inputs for its current head before pruning.
+
+```bash
+export DATABASE_URL="$DRILL_GATEWAY_DATABASE_URL"
+export LEDGER_MANIFEST_PATH="$DRILL_MANIFEST"
+api-gateway admin accounting export-inputs \
+  --tenant "$TENANT" --principal "$PRINCIPAL" --run "$RUN_ID"
+api-gateway admin audit prune-ledger --tenant "$TENANT"
+api-gateway admin audit verify --anchors "$DRILL_MANIFEST" \
+  --tenant "$TENANT" --principal "$PRINCIPAL" --run "$RUN_ID"
+```
+
+The selected run must report `pruned` against the updated drill manifest.
+Restore the original backup into another empty gateway database and verify it
+against the original pinned manifest. The same run must report `ok` at its
+original signed head. Keep the target receipt with the independent runtime
+archive so a restored job's uncertain action can be reconciled. Record elapsed
+recovery time and the most recent recovered transaction for each database.
+[Ledger prune commands](ledger-anchors.md#prune-a-run)
+
 To replay retained job lifecycle events without using stdout, grant a private
 export role `SELECT` on `job_lifecycle_evidence` and run:
 
@@ -737,11 +791,11 @@ run, leave `RUNTIME_OPS_BIND` unset.
   deployment, verify IdP claims and role assignment, connector credential partitions,
   tenant-scoped administration, and archive access. The runtime has no startup check
   for a shared deployment.
-- **Approvals.** The domain/store, `0010_approvals`/`0012_approval_lifecycle`,
-  `awaiting_approval`, admission policy, pending/per-job/decision/revoke endpoints,
-  expiry sweep, append-only outcomes, dashboard, worker consumption, per-item decisions,
-  approval retention, and the connector checkpoint are in place. A real write connector
-  still needs the deployment scope policy and audit review (ADR 0012).
+- **Approvals.** The runtime records the approval and consumes the exact approved action
+  before dispatch. Configure `RUNTIME_ACTION_SCOPES` for each write type. The record-note
+  target also checks the requester's expiring record grant when the write commits. Review
+  the deployment's scope policy and audit workflow before enabling writes.
+  [Record-note setup](record-note-tool.md#set-up-the-target-and-runtime)
 - **Decision-time scope limits.** The decision API checks the approver's tenant and role.
   It can record an approval without rechecking the requester's admitted scopes. Before
   dispatch, the worker checks the approved action and current policy against the

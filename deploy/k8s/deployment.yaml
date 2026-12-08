@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: gateway
-          image: ghcr.io/example/api-gateway:0.2.1
+          image: ghcr.io/riefer02/railgate/api-gateway@sha256:496e2e8d7af6918744d90e0544e0b2dceeffbd923be50307c292fac5ac3392a5
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

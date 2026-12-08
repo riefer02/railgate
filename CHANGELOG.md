@@ -60,6 +60,9 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Kubernetes manifests now pin published gateway and runtime digests. Compose
+  reports database initialization errors and allows an already initialized
+  runtime database to start again.
 - Artifact invoicing and quality scoring wait for in-flight registrations at
   day close. Call invoices require verified historical coverage.
 - A rejected audit row no longer discards the other valid rows in its batch

@@ -84,13 +84,19 @@ services:
       db:
         condition: service_healthy
     environment:
+      PGHOST: db
+      PGDATABASE: postgres
+      PGUSER: ${POSTGRES_USER}
       PGPASSWORD: ${POSTGRES_PASSWORD}
     entrypoint:
       - /bin/sh
-      - -c
-      - >-
-        psql -h db -U ${POSTGRES_USER} -d postgres
-        -c 'CREATE DATABASE api_runtime' || true
+      - -euc
+      - |
+        psql -X -v ON_ERROR_STOP=1 <<'SQL'
+        SELECT 'CREATE DATABASE api_runtime'
+        WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'api_runtime')
+        \gexec
+        SQL
     restart: "no"
 
   # Development-only IdP so the runtime can pass readiness locally.

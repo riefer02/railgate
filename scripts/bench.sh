@@ -34,7 +34,7 @@ STUB="./target/release/examples/stub_upstream"
 LOADGEN="./target/release/examples/loadgen"
 
 echo "building release binaries…"
-cargo build --release --quiet --bin api-gateway --example stub_upstream --example loadgen
+cargo build --release --locked --quiet --bin api-gateway --example stub_upstream --example loadgen
 
 cleanup() {
   [[ -n "${GATEWAY_PID:-}" ]] && kill "$GATEWAY_PID" 2>/dev/null || true
@@ -45,10 +45,11 @@ trap cleanup EXIT
 STUB_PORT="$STUB_PORT" "$STUB" >/dev/null 2>&1 &
 STUB_PID=$!
 
-# High limits so the run measures proxy overhead rather than intended shedding.
+# Disable these limits so the run measures proxy overhead without rate shedding.
 LOG_LEVEL="${BENCH_LOG_LEVEL:-warn}" \
-RATE_LIMIT_IP_PER_MINUTE=10000000 \
-RATE_LIMIT_TENANT_PER_MINUTE=10000000 \
+RATE_LIMIT_IP_PER_MINUTE=0 \
+RATE_LIMIT_TENANT_PER_MINUTE=0 \
+RATE_LIMIT_USER_PER_MINUTE=0 \
   "$BIN" serve >/tmp/api-gateway-bench.log 2>&1 &
 GATEWAY_PID=$!
 
@@ -63,7 +64,19 @@ done
 "$BIN" admin route put benchmark \
   --prefix /bench --upstream benchmark --scope read >/dev/null
 
-sleep 3  # let the route table poll pick it up
+echo "waiting for the route and warming the credential cache…"
+route_ready=false
+for _ in $(seq 1 60); do
+  if curl -sf -o /dev/null -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:${PORT}/bench/api/echo"; then
+    route_ready=true
+    break
+  fi
+  sleep 0.25
+done
+if [[ "$route_ready" != true ]]; then
+  echo "benchmark route did not become ready; see /tmp/api-gateway-bench.log" >&2
+  exit 1
+fi
 
 echo
 echo "baseline (direct to stub, concurrency=${CONCURRENCY}, ${DURATION}s)"

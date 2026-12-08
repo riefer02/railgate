@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
           cache: pip
@@ -106,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - run: pip install --disable-pip-version-check -r scripts/requirements-ci.txt
@@ -114,10 +114,20 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
+          import re
           import yaml
           for path in sorted(Path("deploy/k8s").glob("*.yaml")):
               list(yaml.safe_load_all(path.read_text()))
               print(f"{path}: ok")
+          for filename, service in (("deployment.yaml", "gateway"), ("runtime.yaml", "runtime")):
+              path = Path("deploy/k8s") / filename
+              deployments = [document for document in yaml.safe_load_all(path.read_text())
+                             if document and document.get("kind") == "Deployment"]
+              assert len(deployments) == 1, f"{path}: expected one Deployment"
+              containers = deployments[0]["spec"]["template"]["spec"]["containers"]
+              image = next(container["image"] for container in containers if container["name"] == service)
+              assert re.fullmatch(r"[^/\s]+/[^@\s]+@sha256:[0-9a-f]{64}", image), image
+              assert not image.startswith("ghcr.io/example/"), image
           PY
       - name: Validate Compose files
         run: |
@@ -256,7 +266,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
       - run: cp .env.example .env

@@ -87,9 +87,8 @@ never reads the gateway database. It inherits these risks:
 - A durable sink for data-plane audit; the in-process queue still drops under sustained
   overload by design.
 - TLS verification for the Postgres connection, or a deployment check that requires it.
-- Tool-schema pinning and drift alerts; a real write connector and deployment scope
-  policy (admission, decisions, per-item decisions, revocation, expiry, outcomes,
-  dashboard, retention, and the checkpoint are wired; see ADR 0012).
+- Tool-schema pinning and drift alerts. Generic delegated OAuth exchange and
+  discovery for runtime connectors remain open.
 - Opaque-token introspection, with an explicit outage policy.
 - Static upstream credentials, if a customer cannot use token exchange: envelope
   encryption/KMS, rotation, and a documented residual risk. The reference connector's
@@ -100,8 +99,7 @@ never reads the gateway database. It inherits these risks:
 - Independent evidence for the gateway control-plane audit remains open. The gateway
   call-ledger manifest and runtime journal archive cover separate evidence streams.
   [ADR 0014](adr/0014-ledger-anchors.md), [ADR 0017](adr/0017-record-note-tool-and-runtime-evidence.md)
-- Approval for high-risk tools is enforceable for the admission-gated job shape: the
-  runtime gates configured types, records payload-bound decisions, and the worker
-  consumes the approved action before executing and supports a connector checkpoint.
-  Do not enable write tools until the deployment scope policy and audit review are
-  complete.
+- Review the deployment's scope policy and audit workflow before enabling write
+  tools. For `records.note.create`, the worker consumes the payload-bound approval
+  before issuing the credential and the target checks the per-record grant at commit.
+  [Record-note tool and runtime evidence](adr/0017-record-note-tool-and-runtime-evidence.md)

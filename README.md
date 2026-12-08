@@ -16,7 +16,7 @@ connector call, with the captured journal and upstream evidence for each event.
 
 **At a glance:** two independently deployable Rust binaries — the gateway and the agent
 runtime, each with its own workspace and lockfile — distroless images with no shell, a
-measured +0.33 ms p50 of gateway overhead on a local benchmark, and a local
+measured +0.34 ms p50 of gateway overhead on a local benchmark, and a local
 multi-service chaos stack with a fault-injecting connector upstream.
 
 Built on axum 0.8, sqlx 0.9, reqwest 0.13, and OpenTelemetry 0.33. Designed to be run and
@@ -77,7 +77,8 @@ Known limits, stated rather than discovered:
 
 Railgate ships a distroless non-root image, a Compose stack, Kubernetes manifests with
 probes and autoscaling, Prometheus alert rules, and a Caddy edge-TLS configuration. The
-checked-in Kubernetes image placeholders need the paired digests from a verified release.
+[Kubernetes manifests](deploy/k8s/README.md) pin a verified image pair. Configure the
+database, identity provider, and network rules for your cluster before applying them.
 
 ## Quick start
 
@@ -86,7 +87,14 @@ The fastest path is the container stack:
 ```bash
 cp .env.example .env          # set a local Postgres password
 docker compose up -d --build  # gateway, runtime, mock IdP, Postgres, and the runtime DB
+curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://localhost:8080/ready
+curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://localhost:8082/ready
 ```
+
+The gateway starts without upstream routes. The runtime starts with its job API
+and worker pool and needs a configured connector to execute jobs. To exercise an
+approved read and its evidence in a disposable stack, use `just release-smoke`
+with the default service ports free. [Release smoke test](docs/chaos.md#release-and-queue-checks)
 
 Or run the binary against a local database:
 
@@ -188,12 +196,10 @@ API behind `/agent` on the gateway. The operations listener stays private.
 See [chaos testing](docs/chaos.md) for restart and queue scenarios or the
 [staging proof](deploy/staging/README.md) for Keycloak and PostgREST.
 
-The first connector is the read-only HTTP JSON reference client in
-[`runtime/src/connector.rs`](runtime/src/connector.rs): one configured origin, an
-explicit `list`/`search`/`get` surface, bounded pages, a checkpointed cursor, and a
-dedicated read-only credential. A proprietary connector replaces it behind the same
-`Connector` contract. External calls still need the separate egress proxy, and the
-gateway is never in the worker data path. The runtime claims
+The [read-only HTTP JSON connector](runtime/src/connector.rs) supports
+`list`, `search`, and `get` against one configured origin. It uses bounded pages,
+a checkpointed cursor, and a dedicated read-only credential. The worker calls the target directly.
+Restrict its egress at the deployment boundary. The runtime claims
 jobs under a fencing lease, requeues abandoned leases, runs a bounded supervised worker
 pool with a heartbeat, enforces a per-job timeout, emits execution evidence and a job
 span with W3C trace context (OTLP when configured), and honours `Idempotency-Key`.
@@ -599,15 +605,18 @@ The metrics endpoint shares the public listener — keep it off the edge with ne
 
 ## Performance
 
-Measured gateway overhead over loopback with `just bench` on 2026-11-19. The run used
-a release build, 50 concurrent connections, a 10-second window, a warm credential cache,
-disabled rate limits, and `LOG_LEVEL=warn`. The machine specifications were not recorded.
+Measured gateway overhead over loopback with `just bench` on 2026-12-08. The host
+was an Apple M5 Pro with 18 CPU cores, 64 GiB of memory, and macOS 26.7.3. The
+gateway, load generator, and stub upstream ran on the host. Postgres 18 ran in
+local Docker. The run used a release build, 50 concurrent connections and 10
+seconds per path, with a warm credential cache, request rate limits disabled,
+and `LOG_LEVEL=warn`. Both paths completed with zero load-generator errors.
 
 | Path | Throughput | p50 | p99 |
 |---|---:|---:|---:|
-| Direct to the stub upstream | 160k req/s | 0.31 ms | 0.51 ms |
-| Through the gateway (authenticated) | 77k req/s | 0.64 ms | 0.96 ms |
-| **Added by the gateway** | — | **+0.33 ms** | **+0.45 ms** |
+| Direct to the stub upstream | 162,241 req/s | 0.30 ms | 0.50 ms |
+| Through the gateway (authenticated) | 76,160 req/s | 0.64 ms | 1.01 ms |
+| **Added by the gateway** | — | **+0.34 ms** | **+0.51 ms** |
 
 Two things the same harness taught us:
 
@@ -759,9 +768,8 @@ control plane is served by the other within one refresh interval.
 
 For a static deployment, set `RATE_LIMIT_REPLICAS` to the replica count and size the
 per-minute values as the cluster-wide promise. That is still an approximation: uneven load
-can overshoot, and an autoscaler changes the divisor without changing the config. A shared
-limiter is the only exact answer, and it is the main reason this is not yet a
-multi-replica product.
+can overshoot, and an autoscaler changes replica count independently of that setting.
+An exact cluster-wide ceiling requires a shared limiter.
 
 Note that publishing a port rewrites the peer address, so `TRUSTED_PROXIES` must name the
 proxy's actual address on the network the gateway sees — the Docker bridge, an ingress pod
@@ -891,7 +899,7 @@ curl -s -X POST localhost:8080/mcp \
 
 The same request for `delete_ticket` returns a JSON-RPC denial and an audit row.
 
-Production-shaped example (requires the `OAUTH_TOKEN_ENDPOINT`/client block for the
+Example with token exchange (requires the `OAUTH_TOKEN_ENDPOINT`/client block for the
 `--audience`):
 
 ```bash
@@ -925,9 +933,6 @@ api-gateway admin route put mcp \
 - A static upstream credential store. Token exchange is the supported path; a
   service credential is a documented residual risk, not a default.
 - Drift alerts for a pinned schema.
-- A real write connector. The approval lifecycle (admission, decisions, per-item
-  decisions, revocation, expiry, outcomes, dashboard, retention, and the checkpoint) is
-  wired; the write connector itself is not (ADR 0012).
 - DLP/PII inspection of tool output.
 - Virtual MCP aggregation across multiple upstream servers.
 - Multi-tenant admin and shared deployments. v1 is one organization per deployment.
