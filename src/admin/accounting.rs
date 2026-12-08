@@ -1,6 +1,5 @@
 //! Control-plane accounting. Gateway admission keeps writing its original ledger facts.
 
-use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use super::{
@@ -15,40 +14,32 @@ mod retention;
 #[cfg(test)]
 mod tests;
 
-#[derive(Args, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct BatchKey {
-    #[arg(long)]
-    tenant: String,
-    #[arg(long)]
-    principal: String,
-    #[arg(long)]
-    batch: String,
+    pub(crate) tenant: String,
+    pub(crate) principal: String,
+    pub(crate) batch: String,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum ArtifactStatus {
     Produced,
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum UnitKind {
     Call,
     Artifact,
 }
 
-#[derive(Args, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct InvoicePeriod {
-    #[arg(long)]
-    tenant: String,
-    #[arg(long)]
-    unit: UnitKind,
-    #[arg(long)]
-    from: String,
-    #[arg(long)]
-    through: String,
-    #[arg(long)]
-    invoice_day: String,
+    pub(crate) tenant: String,
+    pub(crate) unit: UnitKind,
+    pub(crate) from: String,
+    pub(crate) through: String,
+    pub(crate) invoice_day: String,
 }
 
 #[derive(serde::Serialize, sqlx::FromRow)]
@@ -78,109 +69,108 @@ impl ArtifactStatus {
     }
 }
 
-#[derive(Debug, Subcommand)]
-pub(crate) enum AccountingCommand {
+/// Resolve an attribution window. No bounds means "the configured lookback
+/// ending now"; explicit bounds must be a pair and must move forward. `0`
+/// lookback with no bounds keeps the historical unbounded scan.
+pub(super) fn attribution_bounds(
+    from: Option<&str>,
+    to: Option<&str>,
+    window_days: u32,
+) -> Result<(Option<time::OffsetDateTime>, Option<time::OffsetDateTime>), AdminError> {
+    let parse = |value: &str, name: &str| {
+        time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| AdminError::Invalid(format!("`{name}` must be RFC 3339")))
+    };
+
+    match (from, to) {
+        (None, None) => {
+            let to = time::OffsetDateTime::now_utc();
+            let from = (window_days > 0).then(|| to - time::Duration::days(i64::from(window_days)));
+            Ok((from, Some(to)))
+        }
+        (Some(from), Some(to)) => {
+            let from = parse(from, "from")?;
+            let to = parse(to, "to")?;
+            if from >= to {
+                return Err(AdminError::Invalid(
+                    "`from` must be earlier than `to`".to_owned(),
+                ));
+            }
+            Ok((Some(from), Some(to)))
+        }
+        _ => Err(AdminError::Invalid(
+            "`from` and `to` must be provided together".to_owned(),
+        )),
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum AccountingRequest {
     /// Register an observed artifact outcome and print its ID.
     Artifact {
-        #[command(flatten)]
         key: BatchKey,
-        #[arg(long)]
         kind: String,
-        #[arg(long)]
         status: ArtifactStatus,
-        #[arg(long)]
         external_ref: Option<String>,
-        #[arg(long)]
         job_id: Option<uuid::Uuid>,
     },
     /// Copy a ledger attempt into a batch, optionally linking it to an artifact.
     Attempt {
-        #[command(flatten)]
         key: BatchKey,
-        #[arg(long)]
         run: String,
-        #[arg(long)]
         seq: i64,
-        #[arg(long)]
         artifact: Option<uuid::Uuid>,
     },
     /// Print the batch totals and each registered artifact's exact cost.
-    Report {
-        #[command(flatten)]
-        key: BatchKey,
-    },
+    Report { key: BatchKey },
     /// Print recorded attempts and cost grouped by model and prompt revision.
     Attribution {
-        #[arg(long)]
         tenant: String,
         /// Limit the report to attempts linked to this artifact.
-        #[arg(long)]
         artifact: Option<uuid::Uuid>,
-        #[arg(long)]
+        /// RFC 3339 lower bound; requires `--to`.
+        from: Option<String>,
+        /// RFC 3339 upper bound (exclusive); requires `--from`.
+        to: Option<String>,
         limit: Option<u32>,
-        #[arg(long)]
         cursor: Option<String>,
     },
     /// Set a principal's daily spend ceiling starting tomorrow UTC.
     SpendLimit {
-        #[arg(long)]
         tenant: String,
-        #[arg(long)]
         principal: String,
-        #[arg(long)]
         cap_micros: i64,
     },
     /// Add a dated price agreement. Existing agreements remain intact.
     Price {
-        #[arg(long)]
         tenant: String,
-        #[arg(long)]
         unit: UnitKind,
-        #[arg(long)]
         effective_day: String,
-        #[arg(long)]
         currency: String,
-        #[arg(long)]
         price_micros: i64,
     },
     /// Set the tenant's whole-run ledger retention policy.
-    Retention {
-        #[arg(long)]
-        tenant: String,
-        #[arg(long)]
-        days: i32,
-    },
+    Retention { tenant: String, days: i32 },
     /// Record the first complete UTC day after verifying historical invoice inputs.
     RecordInvoiceCoverage {
-        #[arg(long)]
         tenant: String,
-        #[arg(long)]
         from: String,
-        #[arg(long)]
         evidence_ref: String,
     },
     /// Start automatic registration at the current time after handing off manual registration.
     StartRegistration,
     /// Save the invoice inputs and manifest for the current head of one run.
     ExportInputs {
-        #[arg(long)]
         tenant: String,
-        #[arg(long)]
         principal: String,
-        #[arg(long)]
         run: String,
     },
     /// Read the exact exported inputs and their digest, including after pruning.
-    ReadExport {
-        #[arg(long)]
-        manifest: uuid::Uuid,
-    },
+    ReadExport { manifest: uuid::Uuid },
     /// Read a closed invoice or preview a period whose facts are still retained.
     Invoice {
-        #[command(flatten)]
         period: InvoicePeriod,
         /// Save the result and record an audit event. A repeated close returns the original.
-        #[arg(long)]
         close: bool,
     },
 }
@@ -189,11 +179,12 @@ impl AdminService {
     pub(crate) async fn run_accounting(
         &self,
         actor: &Actor,
-        command: AccountingCommand,
+        command: AccountingRequest,
         ledger_retention: std::time::Duration,
+        attribution_window_days: u32,
     ) -> Result<Value, AdminError> {
         let output = match command {
-            AccountingCommand::Artifact {
+            AccountingRequest::Artifact {
                 key,
                 kind,
                 status,
@@ -202,7 +193,7 @@ impl AdminService {
             } => {
                 json!({"artifact_id": self.register_artifact(actor, &key, &kind, status, external_ref.as_deref(), job_id).await?})
             }
-            AccountingCommand::Attempt {
+            AccountingRequest::Attempt {
                 key,
                 run,
                 seq,
@@ -213,19 +204,29 @@ impl AdminService {
                     .await?;
                 json!({"ledger_id": ledger_id})
             }
-            AccountingCommand::Report { key } => self.artifact_report(&key).await?,
-            AccountingCommand::Attribution {
+            AccountingRequest::Report { key } => self.artifact_report(&key).await?,
+            AccountingRequest::Attribution {
                 tenant,
                 artifact,
+                from,
+                to,
                 limit,
                 cursor,
             } => {
+                let (from, to) =
+                    attribution_bounds(from.as_deref(), to.as_deref(), attribution_window_days)?;
                 let page = self
-                    .attribution(&tenant, artifact, PageRequest::new(limit, cursor)?)
+                    .attribution(
+                        &tenant,
+                        artifact,
+                        from,
+                        to,
+                        PageRequest::new(limit, cursor)?,
+                    )
                     .await?;
                 json!({"items": page.items, "next_cursor": page.next_cursor})
             }
-            AccountingCommand::SpendLimit {
+            AccountingRequest::SpendLimit {
                 tenant,
                 principal,
                 cap_micros,
@@ -250,7 +251,7 @@ impl AdminService {
                     .map_err(AdminError::Store)?;
                 json!({"effective_day": day})
             }
-            AccountingCommand::Price {
+            AccountingRequest::Price {
                 tenant,
                 unit,
                 effective_day,
@@ -284,11 +285,11 @@ impl AdminService {
                     .map_err(AdminError::Store)?;
                 json!({"recorded": true})
             }
-            AccountingCommand::Retention { tenant, days } => {
+            AccountingRequest::Retention { tenant, days } => {
                 self.set_ledger_retention(actor, &tenant, days)
                     .await?
             }
-            AccountingCommand::RecordInvoiceCoverage {
+            AccountingRequest::RecordInvoiceCoverage {
                 tenant,
                 from,
                 evidence_ref,
@@ -296,11 +297,11 @@ impl AdminService {
                 self.record_invoice_coverage(actor, &tenant, &from, &evidence_ref)
                     .await?
             }
-            AccountingCommand::StartRegistration => {
+            AccountingRequest::StartRegistration => {
                 self.start_artifact_registration(actor)
                     .await?
             }
-            AccountingCommand::ExportInputs {
+            AccountingRequest::ExportInputs {
                 tenant,
                 principal,
                 run,
@@ -308,11 +309,11 @@ impl AdminService {
                 self.export_invoice_inputs(actor, &tenant, &principal, &run)
                     .await?
             }
-            AccountingCommand::ReadExport { manifest } => {
+            AccountingRequest::ReadExport { manifest } => {
                 self.invoice_input_export(manifest)
                     .await?
             }
-            AccountingCommand::Invoice { period, close } => {
+            AccountingRequest::Invoice { period, close } => {
                 self.invoice(&period, close.then_some(actor), ledger_retention)
                     .await?
             }
@@ -424,6 +425,8 @@ impl AdminService {
         &self,
         tenant: &str,
         artifact: Option<uuid::Uuid>,
+        from: Option<time::OffsetDateTime>,
+        to: Option<time::OffsetDateTime>,
         page: PageRequest,
     ) -> Result<Page<AttributionGroup>, AdminError> {
         super::validate_id("tenant", tenant)?;
@@ -450,24 +453,30 @@ impl AdminService {
                 SELECT model_id, prompt_revision, cost_micros, artifact_id
                 FROM artifact_attempts
                 WHERE tenant_id = $1 AND ($2::text IS NULL OR artifact_id = $2::text::uuid)
+                  AND ($3::timestamptz IS NULL OR occurred_at >= $3)
+                  AND ($4::timestamptz IS NULL OR occurred_at < $4)
                 UNION ALL
                 SELECT model_id, prompt_revision, cost_micros, NULL::uuid
                 FROM call_ledger l
                 WHERE tenant_id = $1 AND $2::text IS NULL AND NOT EXISTS (
                     SELECT 1 FROM artifact_attempts t WHERE t.ledger_id = l.id
                 )
+                  AND ($3::timestamptz IS NULL OR l.occurred_at >= $3)
+                  AND ($4::timestamptz IS NULL OR l.occurred_at < $4)
             )
             SELECT model_id, prompt_revision, count(*) AS attempts,
                    count(DISTINCT artifact_id) AS artifacts, sum(cost_micros)::text AS cost_micros
             FROM attempts
-            WHERE $3::text IS NULL OR
-                (coalesce(model_id, '') COLLATE "C", coalesce(prompt_revision, '') COLLATE "C") > ($3, $4)
+            WHERE $5::text IS NULL OR
+                (coalesce(model_id, '') COLLATE "C", coalesce(prompt_revision, '') COLLATE "C") > ($5, $6)
             GROUP BY model_id, prompt_revision
             ORDER BY coalesce(model_id, '') COLLATE "C", coalesce(prompt_revision, '') COLLATE "C"
-            LIMIT $5"#,
+            LIMIT $7"#,
         )
         .bind(tenant)
         .bind(artifact.map(|id| id.to_string()))
+        .bind(from)
+        .bind(to)
         .bind(after_model)
         .bind(after_prompt)
         .bind(i64::from(page.limit) + 1)

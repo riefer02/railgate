@@ -167,22 +167,13 @@ pub(crate) async fn forward(
             Ok(Ok(response)) => {
                 let status = response.status();
 
-                if attempt < retry.max_attempts
-                    && replayable
-                    && RetryPolicy::should_retry_status(status)
+                if let Some(delay) =
+                    status_retry_delay(status, attempt, replayable, retry, upstream_id)
                 {
-                    if retry.try_retry(upstream_id) {
-                        record_retry(upstream_id, "status", attempt);
-                        tokio::time::sleep(retry.delay(attempt)).await;
-                        attempt += 1;
-                        continue;
-                    }
-
-                    metrics::counter!(
-                        crate::metric_names::RETRY_BUDGET_EXHAUSTED_TOTAL,
-                        "upstream" => upstream_id.to_owned(),
-                    )
-                    .increment(1);
+                    record_retry(upstream_id, "status", attempt);
+                    tokio::time::sleep(delay).await;
+                    attempt += 1;
+                    continue;
                 }
 
                 // A 5xx means the upstream is unhealthy; a 4xx is a valid
@@ -325,6 +316,32 @@ fn record_retry(upstream: &str, reason: &'static str, attempt: u32) {
     .increment(1);
 
     tracing::warn!(upstream, attempt, reason, "retrying upstream request");
+}
+
+/// How long to wait before retrying a response status. `None` means the
+/// response is returned as-is: not replayable, out of attempts, not a
+/// retryable status, or the per-upstream budget is exhausted.
+fn status_retry_delay(
+    status: StatusCode,
+    attempt: u32,
+    replayable: bool,
+    retry: &RetryPolicy,
+    upstream_id: &str,
+) -> Option<Duration> {
+    if attempt >= retry.max_attempts || !replayable || !RetryPolicy::should_retry_status(status) {
+        return None;
+    }
+
+    if retry.try_retry(upstream_id) {
+        return Some(retry.delay(attempt));
+    }
+
+    metrics::counter!(
+        crate::metric_names::RETRY_BUDGET_EXHAUSTED_TOTAL,
+        "upstream" => upstream_id.to_owned(),
+    )
+    .increment(1);
+    None
 }
 
 fn upstream_url(base: &Url, path: &str, query: Option<&str>) -> Result<Url, AppError> {

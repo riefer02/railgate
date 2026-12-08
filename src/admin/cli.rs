@@ -17,6 +17,372 @@ use crate::{
     observability,
 };
 
+/// CLI-only parsing for the accounting commands. The service takes the plain
+/// request types in `admin::accounting`, so the domain does not depend on clap.
+#[derive(Args, Debug)]
+pub(crate) struct BatchKeyArgs {
+    #[arg(long)]
+    pub(crate) tenant: String,
+    #[arg(long)]
+    pub(crate) principal: String,
+    #[arg(long)]
+    pub(crate) batch: String,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum ArtifactStatusArg {
+    Produced,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum UnitKindArg {
+    Call,
+    Artifact,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct InvoicePeriodArgs {
+    #[arg(long)]
+    pub(crate) tenant: String,
+    #[arg(long)]
+    pub(crate) unit: UnitKindArg,
+    #[arg(long)]
+    pub(crate) from: String,
+    #[arg(long)]
+    pub(crate) through: String,
+    #[arg(long)]
+    pub(crate) invoice_day: String,
+}
+
+impl From<BatchKeyArgs> for super::accounting::BatchKey {
+    fn from(args: BatchKeyArgs) -> Self {
+        Self {
+            tenant: args.tenant,
+            principal: args.principal,
+            batch: args.batch,
+        }
+    }
+}
+
+impl From<ArtifactStatusArg> for super::accounting::ArtifactStatus {
+    fn from(status: ArtifactStatusArg) -> Self {
+        match status {
+            ArtifactStatusArg::Produced => Self::Produced,
+            ArtifactStatusArg::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<UnitKindArg> for super::accounting::UnitKind {
+    fn from(unit: UnitKindArg) -> Self {
+        match unit {
+            UnitKindArg::Call => Self::Call,
+            UnitKindArg::Artifact => Self::Artifact,
+        }
+    }
+}
+
+impl From<InvoicePeriodArgs> for super::accounting::InvoicePeriod {
+    fn from(args: InvoicePeriodArgs) -> Self {
+        Self {
+            tenant: args.tenant,
+            unit: args.unit.into(),
+            from: args.from,
+            through: args.through,
+            invoice_day: args.invoice_day,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AccountingCommand {
+    /// Register an observed artifact outcome and print its ID.
+    Artifact {
+        #[command(flatten)]
+        key: BatchKeyArgs,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        status: ArtifactStatusArg,
+        #[arg(long)]
+        external_ref: Option<String>,
+        #[arg(long)]
+        job_id: Option<uuid::Uuid>,
+    },
+    /// Copy a ledger attempt into a batch, optionally linking it to an artifact.
+    Attempt {
+        #[command(flatten)]
+        key: BatchKeyArgs,
+        #[arg(long)]
+        run: String,
+        #[arg(long)]
+        seq: i64,
+        #[arg(long)]
+        artifact: Option<uuid::Uuid>,
+    },
+    /// Print the batch totals and each registered artifact's exact cost.
+    Report {
+        #[command(flatten)]
+        key: BatchKeyArgs,
+    },
+    /// Print recorded attempts and cost grouped by model and prompt revision.
+    Attribution {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        artifact: Option<uuid::Uuid>,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Set a principal's daily spend ceiling starting tomorrow UTC.
+    SpendLimit {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        cap_micros: i64,
+    },
+    /// Add a dated price agreement. Existing agreements remain intact.
+    Price {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        unit: UnitKindArg,
+        #[arg(long)]
+        effective_day: String,
+        #[arg(long)]
+        currency: String,
+        #[arg(long)]
+        price_micros: i64,
+    },
+    /// Set the tenant's whole-run ledger retention policy.
+    Retention {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        days: i32,
+    },
+    /// Record the first complete UTC day after verifying historical invoice inputs.
+    RecordInvoiceCoverage {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        evidence_ref: String,
+    },
+    /// Start automatic registration at the current time after handing off manual registration.
+    StartRegistration,
+    /// Save the invoice inputs and manifest for the current head of one run.
+    ExportInputs {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        principal: String,
+        #[arg(long)]
+        run: String,
+    },
+    /// Read the exact exported inputs and their digest, including after pruning.
+    ReadExport {
+        #[arg(long)]
+        manifest: uuid::Uuid,
+    },
+    /// Read a closed invoice or preview a period whose facts are still retained.
+    Invoice {
+        #[command(flatten)]
+        period: InvoicePeriodArgs,
+        /// Save the result and record an audit event. A repeated close returns the original.
+        #[arg(long)]
+        close: bool,
+    },
+}
+
+impl AccountingCommand {
+    fn into_request(self) -> super::accounting::AccountingRequest {
+        use super::accounting::AccountingRequest as Request;
+
+        match self {
+            Self::Artifact {
+                key,
+                kind,
+                status,
+                external_ref,
+                job_id,
+            } => Request::Artifact {
+                key: key.into(),
+                kind,
+                status: status.into(),
+                external_ref,
+                job_id,
+            },
+            Self::Attempt {
+                key,
+                run,
+                seq,
+                artifact,
+            } => Request::Attempt {
+                key: key.into(),
+                run,
+                seq,
+                artifact,
+            },
+            Self::Report { key } => Request::Report { key: key.into() },
+            Self::Attribution {
+                tenant,
+                artifact,
+                from,
+                to,
+                limit,
+                cursor,
+            } => Request::Attribution {
+                tenant,
+                artifact,
+                from,
+                to,
+                limit,
+                cursor,
+            },
+            Self::SpendLimit {
+                tenant,
+                principal,
+                cap_micros,
+            } => Request::SpendLimit {
+                tenant,
+                principal,
+                cap_micros,
+            },
+            Self::Price {
+                tenant,
+                unit,
+                effective_day,
+                currency,
+                price_micros,
+            } => Request::Price {
+                tenant,
+                unit: unit.into(),
+                effective_day,
+                currency,
+                price_micros,
+            },
+            Self::Retention { tenant, days } => Request::Retention { tenant, days },
+            Self::RecordInvoiceCoverage {
+                tenant,
+                from,
+                evidence_ref,
+            } => Request::RecordInvoiceCoverage {
+                tenant,
+                from,
+                evidence_ref,
+            },
+            Self::StartRegistration => Request::StartRegistration,
+            Self::ExportInputs {
+                tenant,
+                principal,
+                run,
+            } => Request::ExportInputs {
+                tenant,
+                principal,
+                run,
+            },
+            Self::ReadExport { manifest } => Request::ReadExport { manifest },
+            Self::Invoice { period, close } => Request::Invoice {
+                period: period.into(),
+                close,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum VerdictArg {
+    Pass,
+    Fail,
+    Corrected,
+}
+
+impl From<VerdictArg> for super::quality::Verdict {
+    fn from(verdict: VerdictArg) -> Self {
+        match verdict {
+            VerdictArg::Pass => Self::Pass,
+            VerdictArg::Fail => Self::Fail,
+            VerdictArg::Corrected => Self::Corrected,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum QualityCommand {
+    /// Score yesterday or a specified closed day. Read transient observations from stdin.
+    Score {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        day: Option<String>,
+    },
+    /// List outstanding assignments for one day.
+    Queue {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        day: String,
+    },
+    /// Record a verdict on an assigned artifact.
+    Review {
+        #[arg(long)]
+        tenant: String,
+        #[arg(long)]
+        day: String,
+        #[arg(long)]
+        artifact: uuid::Uuid,
+        #[arg(long)]
+        verdict: VerdictArg,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        reviewer: String,
+    },
+    /// Read the previous ninety closed UTC days.
+    Trend {
+        #[arg(long)]
+        tenant: String,
+    },
+}
+
+impl QualityCommand {
+    fn into_request(self) -> super::quality::QualityRequest {
+        use super::quality::QualityRequest as Request;
+
+        match self {
+            Self::Score { tenant, day } => Request::Score { tenant, day },
+            Self::Queue { tenant, day } => Request::Queue { tenant, day },
+            Self::Review {
+                tenant,
+                day,
+                artifact,
+                verdict,
+                reason,
+                reviewer,
+            } => Request::Review {
+                tenant,
+                day,
+                artifact,
+                verdict: verdict.into(),
+                reason,
+                reviewer,
+            },
+            Self::Trend { tenant } => Request::Trend { tenant },
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "api-gateway",
@@ -101,12 +467,12 @@ pub(crate) enum AdminCommand {
     /// Register artifact outcomes, link ledger attempts, and report costs.
     Accounting {
         #[command(subcommand)]
-        command: super::accounting::AccountingCommand,
+        command: AccountingCommand,
     },
     /// Score observed outputs and manage daily review samples.
     Quality {
         #[command(subcommand)]
-        command: super::quality::QualityCommand,
+        command: QualityCommand,
     },
     /// Apply pending migrations (explicit; the other admin commands do not)
     Migrate,
@@ -505,13 +871,20 @@ async fn dispatch(
         AdminCommand::Ledger { command } => run_ledger_command(&service, command).await?,
         AdminCommand::Accounting { command } => {
             let output = service
-                .run_accounting(&actor, command, config.data_audit.retention)
+                .run_accounting(
+                    &actor,
+                    command.into_request(),
+                    config.data_audit.retention,
+                    config
+                        .accounting
+                        .attribution_window_days,
+                )
                 .await?;
             println!("{output}");
         }
         AdminCommand::Quality { command } => {
             let output = service
-                .run_quality(&actor, command)
+                .run_quality(&actor, command.into_request())
                 .await?;
             println!("{output}");
         }

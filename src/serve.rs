@@ -368,6 +368,9 @@ async fn start_admin(
         config.admin.timeout,
         trusted_proxies,
         config.admin.rate_limit_per_minute,
+        config
+            .accounting
+            .attribution_window_days,
     );
     let listener = tokio::net::TcpListener::bind(&config.admin.bind).await?;
 

@@ -542,7 +542,9 @@ paths:
       description: |
         Requires `audit:read`. Includes retained call ledger rows and copied
         artifact attempts, counting each source ledger row once. Labels come
-        from caller assertions. Null identifies an unknown label.
+        from caller assertions. Null identifies an unknown label. With no
+        `from`/`to`, the report covers the configured
+        `ACCOUNTING_ATTRIBUTION_WINDOW_DAYS` ending now (`0` means unbounded).
       parameters:
         - name: tenant
           in: query
@@ -557,6 +559,18 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: from
+          in: query
+          description: RFC 3339 lower bound (inclusive). Requires `to`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: RFC 3339 upper bound (exclusive). Requires `from`.
+          schema:
+            type: string
+            format: date-time
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
       responses:

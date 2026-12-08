@@ -257,6 +257,7 @@ pub struct Config {
     pub limits: LimitsConfig,
     pub retry: RetryConfig,
     pub mcp: McpConfig,
+    pub accounting: AccountingConfig,
     /// `None` disables OAuth. API keys keep working either way.
     pub oauth: Option<OAuthConfig>,
     pub data_audit: DataAuditConfig,
@@ -415,6 +416,13 @@ pub struct RetryConfig {
     pub base_delay: Duration,
     /// Retries allowed per request, as a fraction of normal traffic.
     pub budget_ratio: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AccountingConfig {
+    /// Default lookback for the attribution report. `0` keeps the historical
+    /// unbounded scan; a positive value bounds both attempts tables.
+    pub attribution_window_days: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -795,6 +803,15 @@ impl Config {
             budget_ratio: ratio_or(source, "RETRY_BUDGET_RATIO", 0.2, &mut problems),
         };
 
+        let accounting = AccountingConfig {
+            attribution_window_days: number_or(
+                source,
+                "ACCOUNTING_ATTRIBUTION_WINDOW_DAYS",
+                90_u32,
+                &mut problems,
+            ),
+        };
+
         let oauth = oauth_config(source, &environment, &mut problems);
 
         let data_audit = DataAuditConfig {
@@ -842,6 +859,7 @@ impl Config {
             oauth,
             data_audit,
             mcp,
+            accounting,
         };
 
         validate(&config, &mut problems);
@@ -999,6 +1017,16 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
     }
     if !(0.0..=10.0).contains(&config.retry.budget_ratio) {
         problems.push("RETRY_BUDGET_RATIO must be between 0 and 10".to_owned());
+    }
+    if config
+        .accounting
+        .attribution_window_days
+        > 3_650
+    {
+        problems.push(
+            "ACCOUNTING_ATTRIBUTION_WINDOW_DAYS must not exceed 3650 (0 disables the bound)"
+                .to_owned(),
+        );
     }
     if !admin.tokens.is_empty() {
         match admin
@@ -1866,6 +1894,39 @@ mod tests {
         assert!(config.auth.dev_api_key_secret.is_none());
         assert!(config.routing.allow_hosts.is_empty());
         assert_eq!(config.auth.pepper.expose(), DEVELOPMENT_PEPPER);
+        assert_eq!(
+            config
+                .accounting
+                .attribution_window_days,
+            90
+        );
+    }
+
+    #[test]
+    fn attribution_window_is_bounded_by_configuration() {
+        let mut values = valid_development();
+        values.insert(
+            "ACCOUNTING_ATTRIBUTION_WINDOW_DAYS".to_owned(),
+            "0".to_owned(),
+        );
+        let config = Config::from_source(&values).expect("zero is unbounded");
+        assert_eq!(
+            config
+                .accounting
+                .attribution_window_days,
+            0
+        );
+
+        values.insert(
+            "ACCOUNTING_ATTRIBUTION_WINDOW_DAYS".to_owned(),
+            "3651".to_owned(),
+        );
+        let error = Config::from_source(&values).expect_err("too long");
+        assert!(
+            error
+                .to_string()
+                .contains("ACCOUNTING_ATTRIBUTION_WINDOW_DAYS")
+        );
     }
 
     #[test]

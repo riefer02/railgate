@@ -82,6 +82,12 @@ impl AppError {
         }
     }
 
+    pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Conflict {
+            message: message.into(),
+        }
+    }
+
     pub(crate) fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
         Self::NotFound {
             message: message.into(),
