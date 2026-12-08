@@ -424,6 +424,28 @@ pub(crate) struct BatchDenials {
     pub(crate) forwarded_ids: Vec<Value>,
 }
 
+/// The local answer for a partially denied batch whose upstream response could
+/// not be merged: the denial for denied ids, and a "may have executed" error
+/// for forwarded ids. Keeping the shape here leaves the proxy moving bytes.
+pub(crate) fn batch_failure_body(denials: BatchDenials, upstream_status: u16) -> Vec<u8> {
+    let mut responses = denials.responses;
+
+    for id in denials.forwarded_ids {
+        responses.push(rpc_error_value(
+            -32000,
+            Some(id),
+            &format!(
+                "upstream returned {upstream_status} and the response could not be merged; the call may have executed"
+            ),
+        ));
+    }
+
+    serde_json::to_vec(&Value::Array(responses)).unwrap_or_else(|_| {
+        br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}"#
+            .to_vec()
+    })
+}
+
 /// A request the gateway understood well enough to audit and authorize.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EvaluatedRequest {
