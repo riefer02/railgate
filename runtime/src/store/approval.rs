@@ -165,11 +165,36 @@ pub trait ApprovalStore: Send + Sync {
         tenant_id: &str,
         now: OffsetDateTime,
         limit: u32,
+    ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError> {
+        self.pending_page(tenant_id, now, None, limit)
+            .await
+    }
+    /// Pending approvals after `(created_at, id)`, oldest first. `None` starts
+    /// at the beginning. The pair is the cursor; callers page with the last
+    /// item they received.
+    async fn pending_page(
+        &self,
+        tenant_id: &str,
+        now: OffsetDateTime,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: u32,
     ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError>;
     async fn for_job(
         &self,
         tenant_id: &str,
         job_id: Uuid,
+    ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
+        self.for_job_page(tenant_id, job_id, None, u32::MAX)
+            .await
+    }
+    /// One job's approvals after `(created_at, id)`, oldest first. A job can
+    /// be parked more than once, so the list is not schema-bounded.
+    async fn for_job_page(
+        &self,
+        tenant_id: &str,
+        job_id: Uuid,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: u32,
     ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError>;
     /// Oldest-first audit export with an `after` cursor. Pair `after` with
     /// `after_id` to page rows that share a timestamp; export is a read model,
@@ -1319,13 +1344,15 @@ impl ApprovalStore for PgApprovalStore {
         })
     }
 
-    async fn pending(
+    async fn pending_page(
         &self,
         tenant_id: &str,
         now: OffsetDateTime,
+        after: Option<(OffsetDateTime, Uuid)>,
         limit: u32,
     ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError> {
         let limit = i64::from(limit.clamp(1, 100));
+        let (after_at, after_id) = after.unzip();
         let rows = sqlx::query(
             "SELECT r.id, r.job_id, r.tenant_id, r.customer_id, r.mode,
                     r.requested_by_sub, r.requested_by_iss,
@@ -1343,12 +1370,15 @@ impl ApprovalStore for PgApprovalStore {
                    SELECT 1 FROM jobs j
                    WHERE j.id = r.job_id AND j.state = 'awaiting_approval'
                )
+               AND ($4::timestamptz IS NULL OR (r.created_at, r.id) > ($4, $5))
              ORDER BY r.created_at, r.id
              LIMIT $3",
         )
         .bind(tenant_id)
         .bind(now)
         .bind(limit)
+        .bind(after_at)
+        .bind(after_id)
         .fetch_all(&self.pool)
         .await?;
 
@@ -1374,11 +1404,14 @@ impl ApprovalStore for PgApprovalStore {
             .collect()
     }
 
-    async fn for_job(
+    async fn for_job_page(
         &self,
         tenant_id: &str,
         job_id: Uuid,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: u32,
     ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
+        let (after_at, after_id) = after.unzip();
         let mut transaction = self.pool.begin().await?;
         let request_rows = sqlx::query(
             "SELECT id, job_id, tenant_id, customer_id, mode, manifest_hash,
@@ -1386,10 +1419,15 @@ impl ApprovalStore for PgApprovalStore {
                     created_at, expires_at
              FROM approval_requests
              WHERE tenant_id = $1 AND job_id = $2
-             ORDER BY created_at, id",
+               AND ($3::timestamptz IS NULL OR (created_at, id) > ($3, $4))
+             ORDER BY created_at, id
+             LIMIT $5",
         )
         .bind(tenant_id)
         .bind(job_id)
+        .bind(after_at)
+        .bind(after_id)
+        .bind(i64::from(limit))
         .fetch_all(&mut *transaction)
         .await?;
         let requests = request_rows

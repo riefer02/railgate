@@ -385,17 +385,49 @@ fn emit_approval(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct JobApprovalsQuery {
+    #[serde(default = "default_job_approvals_limit")]
+    limit: u32,
+    after: Option<String>,
+    after_id: Option<Uuid>,
+}
+
+fn default_job_approvals_limit() -> u32 {
+    1_000
+}
+
+fn approval_cursor(
+    after: Option<&str>,
+    after_id: Option<Uuid>,
+) -> Result<Option<(time::OffsetDateTime, Uuid)>, ApiError> {
+    match (after, after_id) {
+        (None, None) => Ok(None),
+        (Some(at), Some(id)) => {
+            let at =
+                time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+                    .map_err(|_| ApiError::bad_request("`after` must be RFC 3339"))?;
+            Ok(Some((at, id)))
+        }
+        _ => Err(ApiError::bad_request(
+            "`after` and `after_id` must be provided together",
+        )),
+    }
+}
+
 async fn job_approvals(
     State(state): State<AppState>,
     Authenticated(claims): Authenticated,
     Path(id): Path<String>,
+    Query(query): Query<JobApprovalsQuery>,
 ) -> Result<Json<Vec<crate::domain::ApprovalRecord>>, ApiError> {
     require_approver(&state, &claims)?;
     let id = parse_id(&id)?;
+    let after = approval_cursor(query.after.as_deref(), query.after_id)?;
     Ok(Json(
         state
             .approvals
-            .for_job(&claims.tenant_id, id)
+            .for_job_page(&claims.tenant_id, id, after, query.limit)
             .await?,
     ))
 }
@@ -404,6 +436,8 @@ async fn job_approvals(
 struct PendingQuery {
     #[serde(default = "default_limit")]
     limit: u32,
+    after: Option<String>,
+    after_id: Option<Uuid>,
 }
 
 fn default_limit() -> u32 {
@@ -416,12 +450,14 @@ async fn pending_approvals(
     Query(query): Query<PendingQuery>,
 ) -> Result<Json<Vec<crate::domain::ApprovalSummary>>, ApiError> {
     require_approver(&state, &claims)?;
+    let after = approval_cursor(query.after.as_deref(), query.after_id)?;
     Ok(Json(
         state
             .approvals
-            .pending(
+            .pending_page(
                 &claims.tenant_id,
                 time::OffsetDateTime::now_utc(),
+                after,
                 query.limit,
             )
             .await?,

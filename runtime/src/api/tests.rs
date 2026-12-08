@@ -5,6 +5,34 @@ use tower::ServiceExt;
 
 use crate::{auth::StaticValidator, store::memory::InMemoryJobStore};
 
+#[test]
+fn approval_cursor_requires_both_parts() {
+    let id = uuid::Uuid::nil();
+
+    assert!(
+        super::approval_cursor(None, None)
+            .expect("no cursor")
+            .is_none()
+    );
+    assert!(
+        super::approval_cursor(Some("2026-01-01T00:00:00Z"), None).is_err(),
+        "a timestamp without the tie-breaker is ambiguous"
+    );
+    assert!(
+        super::approval_cursor(None, Some(id)).is_err(),
+        "an id without a timestamp has no position"
+    );
+    assert!(
+        super::approval_cursor(Some("not-a-time"), Some(id)).is_err(),
+        "the timestamp must be RFC 3339"
+    );
+    assert!(
+        super::approval_cursor(Some("2026-01-01T00:00:00Z"), Some(id))
+            .expect("full cursor")
+            .is_some()
+    );
+}
+
 fn claims(tenant: &str, subject: &str) -> Claims {
     Claims {
         issuer: "https://issuer.test".to_owned(),
