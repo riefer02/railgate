@@ -577,20 +577,7 @@ fn local_batch_failure(
         "upstream response for a partially denied batch could not be merged; answering every id locally"
     );
 
-    let mut responses = denials.responses;
-
-    for id in denials.forwarded_ids {
-        responses.push(mcp::rpc_error_value(
-            -32000,
-            Some(id),
-            &format!(
-                "upstream returned {} and the response could not be merged; the call may have executed",
-                status.as_u16()
-            ),
-        ));
-    }
-
-    let body = serde_json::to_vec(&serde_json::Value::Array(responses)).unwrap_or_default();
+    let body = mcp::batch_failure_body(denials, status.as_u16());
 
     headers.insert(
         header::CONTENT_TYPE,
