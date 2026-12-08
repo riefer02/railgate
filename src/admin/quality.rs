@@ -71,7 +71,7 @@ impl AdminService {
         &self,
         actor: &Actor,
         command: QualityCommand,
-    ) -> Result<(), AdminError> {
+    ) -> Result<Value, AdminError> {
         let output: Value =
             match command {
                 QualityCommand::Score { tenant, day } => {
@@ -169,8 +169,7 @@ impl AdminService {
                 .await
                 .map_err(AdminError::Store)?,
             };
-        println!("{output}");
-        Ok(())
+        Ok(output)
     }
 }
 

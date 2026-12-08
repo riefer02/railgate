@@ -504,14 +504,16 @@ async fn dispatch(
         }
         AdminCommand::Ledger { command } => run_ledger_command(&service, command).await?,
         AdminCommand::Accounting { command } => {
-            service
+            let output = service
                 .run_accounting(&actor, command, config.data_audit.retention)
-                .await?
+                .await?;
+            println!("{output}");
         }
         AdminCommand::Quality { command } => {
-            service
+            let output = service
                 .run_quality(&actor, command)
-                .await?
+                .await?;
+            println!("{output}");
         }
         AdminCommand::Migrate => {}
     }
