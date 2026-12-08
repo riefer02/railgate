@@ -12,6 +12,11 @@ just chaos-down
 just alerts-check
 ```
 
+If port 8080 is already in use, pass `GATEWAY_PORT` to both the stack and the
+smoke check (`GATEWAY_PORT=18082 just chaos-up`, then
+`GATEWAY_PORT=18082 just chaos-smoke`). The Compose project still maps the
+gateway's internal port; only the host port changes.
+
 ## Release and queue checks
 
 `just release-smoke` builds and boots the gateway and runtime images. It admits
