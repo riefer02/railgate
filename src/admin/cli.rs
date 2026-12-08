@@ -1,5 +1,6 @@
 use std::{
     io::{self, Write},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -529,7 +530,32 @@ pub(crate) enum AuditCommand {
         format: AuditFormat,
     },
     /// Walk the tamper-evident chain and report the first row that fails
-    Verify,
+    Verify {
+        /// Verify the call ledger against this signed manifest file
+        #[arg(long, value_name = "SINK")]
+        anchors: Option<PathBuf>,
+        /// Require the manifest to contain an independently retained line hash
+        #[arg(long, requires = "anchors")]
+        manifest_tip: Option<String>,
+        #[arg(long, requires = "anchors")]
+        tenant: Option<String>,
+        #[arg(long, requires_all = ["run", "tenant"])]
+        principal: Option<String>,
+        #[arg(long, requires_all = ["principal", "tenant"])]
+        run: Option<String>,
+    },
+    /// Sign checkpoints for runs with calls on a closed UTC day
+    AnchorDay {
+        #[arg(value_name = "YYYY-MM-DD")]
+        date: String,
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// Apply ledger retention and sign tombstones for the removed runs
+    PruneLedger {
+        #[arg(long)]
+        tenant: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -765,6 +791,16 @@ async fn dispatch(
     );
 
     let actor = Actor::local("cli");
+    let drain_outbox = !matches!(
+        &command,
+        AdminCommand::Audit {
+            command: AuditCommand::Verify {
+                anchors: Some(_),
+                ..
+            },
+        }
+    );
+    let mut alarm = false;
 
     match command {
         AdminCommand::Tenant { command } => match command {
@@ -866,7 +902,7 @@ async fn dispatch(
         }
         AdminCommand::Route { command } => run_route_command(&service, &actor, command).await?,
         AdminCommand::Audit { command } => {
-            run_audit_command(&service, command, config.environment.as_str()).await?
+            alarm = run_audit_command(&service, &actor, command, config).await?;
         }
         AdminCommand::Ledger { command } => run_ledger_command(&service, command).await?,
         AdminCommand::Accounting { command } => {
@@ -893,18 +929,22 @@ async fn dispatch(
 
     // The CLI adapter has no background worker. Drain whatever the command
     // queued so the audit row is visible before the process exits.
-    if let Err(error) = service.drain_audit_outbox().await {
+    if drain_outbox && let Err(error) = service.drain_audit_outbox().await {
         eprintln!("warning: audit outbox drain failed: {error}");
     }
 
+    if alarm {
+        return Err("audit command reported an alarm".into());
+    }
     Ok(())
 }
 
 async fn run_audit_command(
     service: &AdminService,
+    actor: &Actor,
     command: AuditCommand,
-    environment: &str,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    config: &Config,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
     match command {
         AuditCommand::List { limit, cursor } => {
             let page = PageRequest::new(limit, cursor)?;
@@ -912,7 +952,7 @@ async fn run_audit_command(
 
             if entries.items.is_empty() {
                 println!("no audit events");
-                return Ok(());
+                return Ok(false);
             }
 
             for entry in &entries.items {
@@ -933,7 +973,29 @@ async fn run_audit_command(
                 println!("\nmore: --cursor {cursor}");
             }
         }
-        AuditCommand::Verify => {
+        AuditCommand::Verify {
+            anchors: Some(path),
+            manifest_tip,
+            tenant,
+            principal,
+            run,
+        } => {
+            let key = config
+                .ledger_manifest_key
+                .clone()
+                .ok_or("LEDGER_MANIFEST_KEY is required")?;
+            let scope = super::ledger_anchors::VerifyScope {
+                tenant,
+                principal,
+                run_id: run,
+            };
+            let report = service
+                .verify_ledger_anchors(path, key, manifest_tip, scope)
+                .await?;
+            println!("{}", serde_json::to_string(&report)?);
+            return Ok(report.alarm());
+        }
+        AuditCommand::Verify { anchors: None, .. } => {
             let report = service.verify_audit_chain().await?;
 
             if report.unchained > 0 {
@@ -971,6 +1033,34 @@ async fn run_audit_command(
                 ),
             }
         }
+        AuditCommand::AnchorDay { date, tenant } => {
+            let manifest = config
+                .ledger_manifest
+                .as_ref()
+                .ok_or("LEDGER_MANIFEST_PATH and LEDGER_MANIFEST_KEY are required")?;
+            let day = super::ledger_anchors::parse_day(&date)?;
+            let report = service
+                .anchor_ledger_day(actor, manifest, day, tenant.as_deref())
+                .await?;
+            println!("{}", serde_json::to_string(&report)?);
+            return Ok(report.alarm());
+        }
+        AuditCommand::PruneLedger { tenant } => {
+            let manifest = config
+                .ledger_manifest
+                .as_ref()
+                .ok_or("LEDGER_MANIFEST_PATH and LEDGER_MANIFEST_KEY are required")?;
+            let report = service
+                .prune_ledger(
+                    actor,
+                    manifest,
+                    config.data_audit.retention,
+                    tenant.as_deref(),
+                )
+                .await?;
+            println!("{}", serde_json::to_string(&report)?);
+            return Ok(report.refused() > 0);
+        }
         AuditCommand::Data {
             limit,
             cursor,
@@ -997,14 +1087,14 @@ async fn run_audit_command(
             write_data_audit_page(
                 &entries,
                 format,
-                environment,
+                config.environment.as_str(),
                 io::stdout().lock(),
                 io::stderr().lock(),
             )?;
         }
     }
 
-    Ok(())
+    Ok(false)
 }
 
 fn write_data_audit_page(

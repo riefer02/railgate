@@ -177,8 +177,8 @@ table itself is not chained, but verification reconstructs its membership and
 first `seq` from the ledger rows and reports a mismatch. New rows use hash material
 version 2, which includes the run key's `principal`, so relocating a run to another
 principal breaks the chain. Rows written before the upgrade remain version 1 and verify
-under their original material. Export the ledger to an append-only sink if the threat
-includes a database writer.
+under their original material. [ADR 0014](0014-ledger-anchors.md) adds signed checkpoints
+outside Postgres for evidence that must survive database edits and whole-run retention.
 
 Whole-run retention is deliberate: a partial prune would leave a chain that
 cannot be verified from its start. The price is that the oldest runs disappear
@@ -192,7 +192,8 @@ as units, not as rows.
 - `data_audit_events` is unchanged; existing deployments see byte-identical
   audit rows when no route opts in.
 - `run_state` and `run_tools` grow with runs until retention removes whole runs.
-  An idle run is removed after the data-audit retention window.
+  [ADR 0014](0014-ledger-anchors.md) specifies the evidence required before an expired run
+  can be removed.
 - Verification reads the head and the rows from one repeatable-read snapshot, so a
   concurrent writer cannot look like a missing tail. A very large run holds a read
   transaction for the walk; verification is a scheduled or manual task, not hot-path.
@@ -200,8 +201,8 @@ as units, not as rows.
   approval policy field, and no approval rule value in v1. Adding one is a migration,
   not a reserved string that no code can emit. (The runtime owns the action-bound
   approval lifecycle separately; see ADR 0012.)
-- Anchors are deferred. With whole-run retention there is no pruned prefix to
-  anchor.
+- **Superseded by [ADR 0014](0014-ledger-anchors.md).** The original decision deferred
+  anchors because whole-run retention leaves no partial chain to verify.
 
 ## Alternatives
 
@@ -211,13 +212,10 @@ as units, not as rows.
 | **A parallel in-memory ledger** | Does not survive a replica restart and cannot be verified by a separate process |
 | **Redis/Kafka** | A new datastore for a per-run row and a table; Postgres already holds the route and audit state |
 | **HMAC each row** | Moves trust to key custody without closing the database-writer gap; the key would live beside the DB in this deployment shape |
-| **Signed daily checkpoints** | The right upgrade when an external auditor asks; it needs a signer and a destination this template does not have |
+| **Signed daily checkpoints** | Adopted for external evidence in [ADR 0014](0014-ledger-anchors.md) |
 
 ## Revisit when
 
-- an external auditor requires evidence an operator cannot recompute;
-- cross-run evidence must survive whole-run retention — then add per-run anchors
-  keyed `(tenant_id, run_id, day)`;
 - the measured p99 write cost is too high for a deployment — then the options
   are a dedicated ledger connection pool or a batched writer with an explicit
   durability trade-off, not a silent queue.

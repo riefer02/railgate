@@ -10,7 +10,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use sqlx::{PgPool, Postgres, QueryBuilder, Row as _};
@@ -75,8 +75,6 @@ fn evict_idle_locks(locks: &mut RunLocks) {
 }
 
 const VERIFY_PAGE: i64 = 512;
-const PRUNE_BATCH: i64 = 100;
-const PRUNE_LOCK: i64 = 0x6c65_6467_6572_7072; // "ledgerpr"
 
 /// The complete identity of one ledger run.
 ///
@@ -84,7 +82,8 @@ const PRUNE_LOCK: i64 = 0x6c65_6467_6572_7072; // "ledgerpr"
 /// namespace, so these three fields are the only safe handle. A bare `run_id`
 /// is never enough to address a run, and three loose strings invite the
 /// argument-order mistake this type exists to prevent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RunKey {
     pub(crate) tenant_id: String,
     pub(crate) principal: String,
@@ -687,6 +686,43 @@ where
         .collect()
 }
 
+/// Redates historical fixtures or changes an informational field while keeping
+/// their stored chain consistent. Used to distinguish plain and anchored walks.
+#[cfg(test)]
+pub(crate) async fn edit_fixture_rows(
+    pool: &PgPool,
+    run: &RunKey,
+    mut edit: impl FnMut(&mut LedgerRow),
+) {
+    let mut transaction = pool.begin().await.unwrap();
+    let rows = select_rows(&mut *transaction, run, None, i64::MAX)
+        .await
+        .unwrap();
+    let mut previous = GENESIS_HASH;
+    for mut row in rows {
+        edit(&mut row);
+        row.prev_hash = previous.to_vec();
+        previous = hash_row(&row);
+        sqlx::query(
+            "UPDATE call_ledger SET occurred_at = $5, request_id = $6, prev_hash = $7, chain_hash = $8
+             WHERE (tenant_id, principal, run_id, seq) = ($1, $2, $3, $4)",
+        ).bind(&run.tenant_id).bind(&run.principal).bind(&run.run_id).bind(row.seq)
+            .bind(row.occurred_at).bind(row.request_id).bind(row.prev_hash)
+            .bind(previous.as_slice()).execute(&mut *transaction).await.unwrap();
+    }
+    sqlx::query(
+        "UPDATE run_state SET last_hash = $4 WHERE (tenant_id, principal, run_id) = ($1, $2, $3)",
+    )
+    .bind(&run.tenant_id)
+    .bind(&run.principal)
+    .bind(&run.run_id)
+    .bind(previous.as_slice())
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+}
+
 /// Reads one run's ledger page, oldest first. Returns `limit + 1` rows so the
 /// caller can decide whether another page exists.
 pub(crate) async fn list_run(
@@ -747,6 +783,14 @@ pub(crate) async fn verify_run(pool: &PgPool, run: &RunKey) -> Result<LedgerRepo
 async fn verify_run_in(
     transaction: &mut sqlx::Transaction<'_, Postgres>,
     run: &RunKey,
+) -> Result<LedgerReport, LedgerError> {
+    verify_run_rows(transaction, run, |_| {}).await
+}
+
+pub(crate) async fn verify_run_rows(
+    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    run: &RunKey,
+    mut on_row: impl FnMut(&LedgerRow),
 ) -> Result<LedgerReport, LedgerError> {
     let head = sqlx::query(
         "SELECT last_seq, last_hash, calls, units, distinct_tools, cumulative_cost_micros
@@ -844,6 +888,8 @@ async fn verify_run_in(
                     report,
                 ));
             }
+
+            on_row(&entry);
 
             if entry.decision == "allow" {
                 allowed_calls = allowed_calls.saturating_add(1);
@@ -1143,76 +1189,7 @@ pub(crate) fn retention_seconds(retention: Duration) -> i64 {
         .clamp(30 * 86_400, 36_500 * 86_400) as i64
 }
 
-/// Prune expired runs whose complete invoice inputs have a durable manifest
-/// for the current chain head. A refused run never holds up later batches.
-pub(crate) async fn prune_runs(pool: &PgPool, retention: Duration) -> Result<u64, sqlx::Error> {
-    let seconds = retention_seconds(retention);
-    let mut removed = 0;
-    let mut cursor: Option<(OffsetDateTime, String, String, String)> = None;
-
-    loop {
-        let mut transaction = pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(PRUNE_LOCK)
-            .execute(&mut *transaction)
-            .await?;
-        let last = cursor.as_ref();
-        let page = sqlx::query(include_str!("ledger-prune.sql"))
-            .bind(seconds)
-            .bind(PRUNE_BATCH)
-            .bind(last.map(|key| key.0))
-            .bind(last.map(|key| key.1.as_str()))
-            .bind(last.map(|key| key.2.as_str()))
-            .bind(last.map(|key| key.3.as_str()))
-            .fetch_optional(&mut *transaction)
-            .await?;
-        transaction.commit().await?;
-
-        let Some(page) = page else { break };
-        let refused: i64 = page.try_get("refused")?;
-        removed += page.try_get::<i64, _>("removed")? as u64;
-        if refused > 0 {
-            tracing::warn!(
-                refused,
-                "expired call-ledger runs lack current invoice input exports"
-            );
-        }
-        if page.try_get::<i64, _>("scanned")? < PRUNE_BATCH {
-            break;
-        }
-        cursor = Some((
-            page.try_get("updated_at")?,
-            page.try_get("tenant_id")?,
-            page.try_get("principal")?,
-            page.try_get("run_id")?,
-        ));
-    }
-    Ok(removed)
-}
-
-pub(crate) async fn run_retention(pool: PgPool, retention: Duration) {
-    let mut ticker = tokio::time::interval(Duration::from_secs(6 * 60 * 60));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-    loop {
-        ticker.tick().await;
-
-        let started = Instant::now();
-
-        match prune_runs(&pool, retention).await {
-            Ok(0) => {}
-            Ok(removed) => tracing::info!(
-                runs = removed,
-                elapsed_ms = started.elapsed().as_millis(),
-                "pruned expired call-ledger runs"
-            ),
-            Err(error) => tracing::warn!(%error, "call-ledger pruning failed"),
-        }
-    }
-}
-
-/// Test-only cleanup for callers outside this module. Production retention is
-/// `prune_runs`, which removes whole runs on a timer.
+/// Test-only cleanup for callers outside this module.
 #[cfg(test)]
 pub(crate) async fn delete_run_for_test(pool: &PgPool, tenant_id: &str, run_id: &str) {
     sqlx::query("DELETE FROM call_ledger WHERE tenant_id = $1 AND run_id = $2")
@@ -2178,10 +2155,14 @@ mod tests {
         .await
         .expect("age run");
 
+        let manifest = crate::admin::ledger_anchors::TestManifest::new();
+        manifest
+            .anchor(&pool, &RunKey::new(&tenant, "user-1", &old_run))
+            .await;
         export_expired_fixture(&pool, &tenant, "user-1", &old_run).await;
-        let removed = prune_runs(&pool, std::time::Duration::from_secs(86_400))
-            .await
-            .expect("prune");
+        let removed = manifest
+            .prune(&pool, &tenant, Duration::from_secs(86_400))
+            .await;
         assert!(
             removed >= 1,
             "the old run is removed; unrelated stale rows may also be pruned"
@@ -2234,10 +2215,14 @@ mod tests {
         .await
         .expect("age alice");
 
+        let manifest = crate::admin::ledger_anchors::TestManifest::new();
+        manifest
+            .anchor(&pool, &RunKey::new(&tenant, "oauth:alice", &run_id))
+            .await;
         export_expired_fixture(&pool, &tenant, "oauth:alice", &run_id).await;
-        let removed = prune_runs(&pool, std::time::Duration::from_secs(86_400))
-            .await
-            .expect("prune");
+        let removed = manifest
+            .prune(&pool, &tenant, Duration::from_secs(86_400))
+            .await;
         assert!(removed >= 1, "alice's run is removed");
 
         assert!(matches!(
@@ -2347,7 +2332,7 @@ mod tests {
         let mut samples = Vec::with_capacity(200);
 
         for _ in 0..200 {
-            let started = Instant::now();
+            let started = std::time::Instant::now();
             record_calls(&pool, &policy, &context, &calls)
                 .await
                 .expect("record");

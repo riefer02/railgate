@@ -210,8 +210,9 @@ api-gateway admin route put billing-v1 --prefix /v1/billing --upstream billing -
 it to `0` to keep everything forever, and make sure the table is backed up if you do.
 
 Per-call data-plane audit is pruned separately by `DATA_AUDIT_RETENTION_DAYS`
-(default 90). The synchronous call ledger uses the same window and prunes whole runs
-(`call_ledger`, `run_state`, and `run_tools`) so a retained chain is always complete.
+(default 90). The synchronous call ledger uses that window by default and prunes whole
+runs (`call_ledger`, `run_state`, and `run_tools`) after the checks in the
+[ledger anchors runbook](ledger-anchors.md).
 Watch `gateway_data_audit_dropped_total` and
 `gateway_data_audit_write_failures_total`: a non-zero rate means the queue or the
 database cannot keep up, and the audit trail has gaps. The ledger does not drop; a
@@ -349,9 +350,9 @@ If it reports a break:
 4. If the break is a missing tail, check whether the run was pruned as a whole. Whole-run
    retention removes `run_state` too; a surviving `run_state` with missing rows is not
    retention.
-5. Rotate or restrict database credentials before restoring from a trusted backup, and
-   export the ledger to an append-only sink if the incident scope includes database write
-   access.
+5. Rotate or restrict database credentials before restoring from a trusted backup. If the
+   run was anchored, compare the restored rows with the signed manifest using the
+   [ledger anchors runbook](ledger-anchors.md#investigate-an-alarm).
 
 Ledger retention removes whole runs together with their state and tool
 membership. The default follows `DATA_AUDIT_RETENTION_DAYS` (90 days by
@@ -363,7 +364,9 @@ Run `admin accounting export-inputs --tenant TENANT --principal PRINCIPAL
 The returned manifest carries the exact payload string. Recover it later
 with `admin accounting read-export --manifest UUID`. Verify the SHA-256 of
 the UTF-8 payload bytes against the digest in the `invoice.export_inputs`
-audit event. An expired run stays intact until a matching export exists.
+audit event. An expired run stays intact until a matching export and signed checkpoint
+cover the current head. See the [ledger anchors runbook](ledger-anchors.md) to configure
+the manifest, schedule checkpoints, and verify prune tombstones.
 Look for the pruning warning and inspect `ledger_retention_refusals` for the
 run and head that were refused. Roll out the guard on every gateway replica
 before relying on it. Audit retention still applies independently.
@@ -491,7 +494,7 @@ jobs or approvals, and vice versa.
 
 - Gateway: `data_audit_events`, `audit_events`, `api_keys`, `clients`, `tenants`,
   `upstreams`, `routes`, and, when a route opts into a sequence policy, `call_ledger`,
-  `run_state`, and `run_tools` must be in the same snapshot. A ledger restored without its
+  `run_state`, `run_tools`, and `ledger_anchors` must be in the same snapshot. A ledger restored without its
   `run_state` cannot verify the chain.
 - Runtime: restore jobs, approvals, events, consumptions, checkpoints, and the
   runtime evidence journal from the same snapshot. With physical recovery, start archiving
@@ -499,6 +502,8 @@ jobs or approvals, and vice versa.
   by `event_id`.
 - After a restore, run `api-gateway admin ledger verify --tenant <id>` for every tenant
   with sequence routes and compare the restored audit head with the last exported row.
+  Verify anchored runs against the independently retained manifest and tip before
+  resuming checkpoint writes or retention.
 - Prefer point-in-time recovery for the ledger and approvals because their
   continuity depends on the recovery point.
 
