@@ -101,7 +101,8 @@ Symptoms: OAuth requests return `503 service_unavailable`, logs mention
 - A matching cached key can serve requests during a background refresh. After
   `OAUTH_JWKS_MAX_AGE_SECS` (3600 by default), authentication fails closed until
   a refresh succeeds. Background refresh continues for replicas outside rotation.
-- Check `gateway_oauth_jwks_age_seconds` and alert on
+- Check `gateway_oauth_jwks_age_seconds`,
+  `gateway_oauth_jwks_refresh_failures_total`, and alert on
   `gateway_auth_failures_total{reason="oauth_unavailable"}`.
 
 ## Token exchange failure
@@ -613,6 +614,10 @@ finish. If a revision changes while jobs are queued, the worker reports
 Use `admin accounting spend-limit` to schedule a principal cap for tomorrow
 UTC. Use `admin accounting price` for a dated agreement and
 `admin accounting invoice` with one unit kind and a closed UTC period.
+The attribution report defaults to the last
+`ACCOUNTING_ATTRIBUTION_WINDOW_DAYS` (90) ending now. Pass `--from`/`--to`
+(RFC 3339, half-open) or the HTTP `from`/`to` parameters for a historical
+window; set the setting to `0` to remove the default lower bound.
 Use `--close` to save the priced units and total while the underlying facts
 are retained. Later reads with the same period and invoice day return the
 saved invoice. A new call invoice requires a period inside the configured

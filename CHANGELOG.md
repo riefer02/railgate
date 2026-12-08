@@ -7,6 +7,11 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- A configurable attribution lookback (`ACCOUNTING_ATTRIBUTION_WINDOW_DAYS`,
+  default 90, `0` unbounded) and explicit `from`/`to` bounds on the CLI and HTTP
+  cost report. The window is half-open and applied before the aggregate.
+- Cursor pagination (`limit`, `after`, `after_id`) on the runtime job and
+  pending approval listings.
 - Runtime execution provenance and a fixture gate for reference output quality.
 - The reference connector carries admitted execution labels on its requests.
   The gateway records asserted labels on ledger attempts and artifact copies,
@@ -29,6 +34,14 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- The CI gate now fails on an unreasoned `#[allow]`, `unwrap`/`expect` in
+  shipped code, a stub, a `SELECT *`, a glob re-export, filesystem access in a
+  handler, environment reads outside `config.rs`, or a function over 300 lines.
+- Approval expiry and artifact registration are batched, the audit prune is
+  bounded per statement, and the quality and attribution collection reads are
+  paged or windowed.
+- The CLI parser is separated from the service layer: the accounting and quality
+  modules take plain request values and no longer depend on clap.
 - Gateway and runtime signing keys expire at their configured maximum cache age.
 - Runtime job access and idempotent replay bind the effective customer grant.
   The production reference connector requires a fixed tenant/customer partition.

@@ -418,9 +418,13 @@ cargo run --quiet -- admin accounting attribution --tenant "$TENANT"
 ```
 
 Append `--artifact "$ARTIFACT_ID"` to inspect one artifact's linked attempts.
+Add `--from` and `--to` (RFC 3339, both or neither) to report a historical
+window; the range is half-open `[from, to)`. With no bounds, the report covers
+the last `ACCOUNTING_ATTRIBUTION_WINDOW_DAYS` (default 90) ending now; set that
+value to `0` to scan without a lower bound.
 The admin listener serves the same report at
-`GET /v1/accounting/attribution?tenant=<tenant>` with `audit:read` and an optional
-`artifact` query parameter. Both return a page of groups. Pass `next_cursor`
+`GET /v1/accounting/attribution?tenant=<tenant>` with `audit:read` and optional
+`artifact`, `from`, and `to` query parameters. Both return a page of groups. Pass `next_cursor`
 back as `--cursor` or `cursor` to continue. The report uses retained MCP ledger attempts and
 copies saved by automatic registration or `admin accounting attempt`. A null
 label means unknown. While a job record is retained, it gives the provenance
@@ -536,6 +540,7 @@ mandatory in production.
 | `gateway_connections_rejected_total` | — |
 | `gateway_ready` | — (0/1, set by `/ready`) |
 | `gateway_oauth_jwks_ready` | — (0/1; key set loaded) |
+| `gateway_oauth_jwks_refresh_failures_total` | — |
 | `gateway_mcp_denied_total` | `route` |
 | `gateway_mcp_tool_calls_total` | `tenant`, `tool`, `decision` (denied names collapse to `unlisted`) |
 | `gateway_sequence_denials_total` | `rule` |
@@ -635,6 +640,7 @@ defaults; `cargo run -- serve --check-config` prints resolved values with secret
 | `DATA_AUDIT_ENABLED` | `true` | Per-call data-plane audit |
 | `DATA_AUDIT_QUEUE_CAPACITY` / `DATA_AUDIT_BATCH_SIZE` | `1024` / `100` | Bounded queue and batch size |
 | `DATA_AUDIT_RETENTION_DAYS` | `90` | Data audit and call-ledger window; `0` keeps forever |
+| `ACCOUNTING_ATTRIBUTION_WINDOW_DAYS` | `90` | Default lookback for the attribution report; `0` scans without a lower bound |
 | `AUDIT_CLAIMS` | — | Token claims recorded in the data-plane audit, e.g. `project_id,agent_id`; max 8 |
 | `MAX_REQUEST_BODY_BYTES` | `1048576` | Inbound body limit |
 | `SHUTDOWN_DRAIN_SECS` | `25` | Graceful drain budget |

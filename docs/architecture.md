@@ -58,7 +58,9 @@ the one transition table, and the approval action/hash rules), `contract` (wire 
 evidence, with schema conformance tests), `store` (`JobStore` and `ApprovalStore`, with
 Postgres and in-memory implementations), `auth` (`TokenValidator`),
 `engine` (`Connector`), `connector` (the read-only HTTP reference), `credentials` (the
-job-scoped credential seam), `worker`, `api`, and `evidence`. See
+job-scoped credential seam), `worker`, `api`, and `evidence`. The
+`contract::events` registry owns the durable `runtime.job.*` names, so the
+append-only evidence vocabulary is not assembled with `format!`. See
 [ADR 0010](adr/0010-runtime-substrate.md),
 [ADR 0011](adr/0011-independent-cargo-workspaces.md), and
 [ADR 0012](adr/0012-action-bound-approvals.md) for action-bound approvals, and
@@ -114,11 +116,21 @@ Rules checked by `scripts/check-architecture.sh`:
   control plane owns its own tables; credentials have exactly one owner (ADR 0006).
 - **Metric names live in `src/metric_names.rs`.** A literal elsewhere is an unowned
   series that no alert watches.
+- **Queries name their columns.** `SELECT *` is rejected; a view that grows silently is
+  a read shape nobody reviewed.
+- **Re-export explicit names, never a glob.** A `pub use module::*` hides the owner of a
+  name from both `grep` and a reviewer.
+- **The request path does not touch the filesystem.** Handlers move bytes; they do not
+  read or write files.
+- **Functions stay under 300 lines.** `clippy::too_many_lines` is denied; an intentional
+  exception carries a documented `#[allow]`.
 - **`ledger` owns the synchronous call ledger.** It may read the route snapshot and the
   principal, but it must not import `state`; the pipeline passes the pool and the
   identifiers it needs. The audit writer remains the only writer to `data_audit_events`.
 - **`canonical` is a leaf.** It sorts JSON keys for the control-plane chain and the call
   ledger; both hash through it so the two encodings cannot drift.
+- **`ttl_cache` is a leaf.** The credential cache and the MCP schema cache share it; the
+  two callers do not import each other for a utility type.
 - **`evidence` is a read-only projection.** It maps the audit read model into the
   cross-service envelope; it owns no state, writes nothing, and may read `audit`. The CLI
   is its only production caller; it must not grow into a second audit store.
