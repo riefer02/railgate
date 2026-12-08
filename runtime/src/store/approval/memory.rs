@@ -364,6 +364,7 @@ impl ApprovalStore for InMemoryApprovalStore {
         attempt: u32,
         kind: ApprovalEventKind,
         error_code: Option<String>,
+        _receipt: Option<&NoteReceipt>,
         now: OffsetDateTime,
     ) -> Result<ApprovalEvent, ApprovalStoreError> {
         if !kind.is_outcome() {

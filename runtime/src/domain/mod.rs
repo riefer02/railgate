@@ -6,6 +6,7 @@
 
 pub mod approval;
 pub mod job;
+pub mod note;
 
 pub use approval::{
     ActionId, ActionIntent, ApprovalConsumption, ApprovalDecision, ApprovalError, ApprovalEvent,

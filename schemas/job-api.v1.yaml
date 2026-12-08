@@ -140,7 +140,7 @@ paths:
         Requires a tenant approver other than the requester. Verify the result
         against the target before submitting it. The append-only receipt
         resolves the retention hold for this attempt and leaves the job state
-        unchanged.
+        unchanged. An executed record note requires its target receipt.
       requestBody:
         required: true
         content:
@@ -161,6 +161,8 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 1024
+                target_receipt:
+                  $ref: "#/components/schemas/RecordNoteReceipt"
       responses:
         "200":
           description: Verification receipt.
@@ -976,6 +978,37 @@ components:
           type: integer
           minimum: 0
         consumed_at:
+          type: string
+          format: date-time
+    RecordNoteReceipt:
+      type: object
+      additionalProperties: false
+      required: [note_id, record_id, tenant_id, customer_id, subject, job_id, action_id, payload_hash, text_hash, committed_at]
+      properties:
+        note_id:
+          type: string
+          format: uuid
+        record_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+        customer_id:
+          type: string
+        subject:
+          type: string
+        job_id:
+          type: string
+          format: uuid
+        action_id:
+          type: string
+        payload_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        text_hash:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        committed_at:
           type: string
           format: date-time
     ApprovalEvent:

@@ -29,5 +29,6 @@ pub mod engine;
 pub mod evidence;
 pub mod metric_names;
 pub mod observability;
+pub mod record_notes;
 pub mod store;
 pub mod worker;

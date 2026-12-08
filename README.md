@@ -32,7 +32,7 @@ per-call audit, per-IP, per-tenant, per-user and per-tool limits, per-upstream c
 breakers, Prometheus metrics, OpenTelemetry traces that continue into upstreams, and
 graceful shutdown. The runtime is a separate deployable with a durable job state machine,
 lease-based workers with transient retry and checkpoint resume, a read-only HTTP
-connector, the full approval lifecycle (single and manifest, per-item decisions,
+connector, an approval-bound note tool, and the approval lifecycle (single and manifest, per-item decisions,
 revocation, expiry, outcomes, export, retention), and a dependency-free approval
 dashboard. The gateway route table can put the runtime behind `/agent` with token
 exchange.
@@ -170,9 +170,9 @@ gateway gate (`just check`) never builds it. It has its own database and migrati
 The runtime owns the job state machine, workers, lease-based retries, cancellation, and
 execution evidence. Action-bound approvals are wired through admission, the approver
 API, decisions, per-item decisions, revocation, expiry, outcomes, a dashboard, worker
-consumption, and the connector checkpoint (ADR 0012). The shipped connector uses a
-configured static read credential through a per-job provider interface. Delegated connector
-credentials are planned in ADR 0013. The runtime exposes its HTTP API (`POST /jobs`,
+consumption, and the connector checkpoint (ADR 0012). The read connector uses a
+configured static read credential. The record-note connector mints a short-lived
+credential for one approved action. The runtime exposes its HTTP API (`POST /jobs`,
 `GET/DELETE /jobs/{id}`) on its own listener. The
 gateway can proxy it as a configured `/agent` upstream route with OAuth exchange; it
 does not interpret job state. First-class gateway admission and a runtime-audience token
@@ -215,25 +215,24 @@ clock skew, and the tenant/customer/parent claim names are configuration.
   queue smoke test checks backpressure and progress for another tenant. Queue-driven
   autoscaling needs the optional metrics adapter. Deployment capacity needs a test with
   representative jobs, the target connector, and its database. [Queue testing](docs/chaos.md#release-and-queue-checks)
-- **Tool access.** The shipped runtime connector supports read-only HTTP `list`, `search`,
-  and `get` against one configured origin. The gateway can proxy configured MCP tools.
-  Runtime tool discovery, delegated connector tokens, and a verified write connector
-  remain open work. A write connector must enforce target-side authorization, confirm
-  effects, and define which outcomes can be retried safely. [Connector credentials](docs/adr/0013-job-scoped-connector-credentials.md)
+- **Tool access.** The runtime provides read-only HTTP `list`, `search`, and `get`, plus
+  one approval-bound PostgREST write, `records.note.create`. The note target authorizes
+  each action and keeps a receipt that an operator can recover independently. The gateway
+  can proxy configured MCP tools. Runtime tool discovery and generic delegated OAuth
+  exchange remain open work. [Record-note tool](docs/record-note-tool.md)
 - **Audit evidence.** The runtime commits lifecycle and approval evidence to its journal.
   Export it before retention and retain target receipts for side effects. The gateway's
-  signed anchors cover its own opted-in call ledger. The runtime has no external signed
-  checkpoints. A separate archive lets operators compare exported events after a restore.
-  [Runtime recovery and evidence](docs/runbook.md#back-up-and-restore)
+  signed anchors cover its own opted-in call ledger. Operators can seal runtime journal
+  windows separately and compare them with a restored journal and independent note
+  receipts. The seal covers evidence visible when it was taken. [Runtime evidence archive](docs/record-note-tool.md#seal-and-verify-runtime-evidence)
 - **Deployment isolation.** Job reads and cancellation are tenant-scoped. Within a tenant,
   the job owner must match the original customer grant, and approvers can act across
   customers. Use one organization per deployment until shared administration, archive
   access, and connector isolation have been verified. [Threat model](docs/threat-model.md#runtime-trust-boundary)
 
-The next tool integration should prove one delegated connector end to end. Exercise
-grant expiry and revocation, a worker restart during dispatch, and recovery from an
-uncertain target result. Keep the job journal and target receipt outside the database
-recovery point so an operator can reconcile the action after a restore.
+`just test-record-note-recovery` exercises the target write, grant refusal, a worker
+killed after the target commits, a runtime restore, and receipt reconciliation on
+disposable databases.
 
 ## Routing model
 

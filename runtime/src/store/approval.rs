@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::domain::note::NoteReceipt;
 use crate::domain::{
     ActionId, ActionIntent, Actor, ApprovalConsumption, ApprovalDecision, ApprovalError,
     ApprovalEvent, ApprovalEventKind, ApprovalItem, ApprovalItemDecision, ApprovalMode,
@@ -61,6 +62,7 @@ pub struct ApprovalSpec {
     pub requested_by: Actor,
     pub policy_version: String,
     pub step_id: String,
+    pub target: Option<String>,
     pub expires_at: OffsetDateTime,
 }
 
@@ -158,6 +160,7 @@ pub trait ApprovalStore: Send + Sync {
         attempt: u32,
         kind: ApprovalEventKind,
         error_code: Option<String>,
+        receipt: Option<&NoteReceipt>,
         now: OffsetDateTime,
     ) -> Result<ApprovalEvent, ApprovalStoreError>;
     async fn pending(
@@ -942,6 +945,42 @@ async fn insert_event(
     Ok(())
 }
 
+async fn insert_note_receipt(
+    transaction: &mut Transaction<'_, Postgres>,
+    request: &ApprovalRequest,
+    event: &ApprovalEvent,
+    action: &ActionIntent,
+    receipt: &NoteReceipt,
+) -> Result<(), ApprovalStoreError> {
+    let matches = request
+        .customer_id
+        .as_deref()
+        .is_some_and(|customer| {
+            receipt.matches(
+                action,
+                &request.tenant_id,
+                customer,
+                &request.requested_by.sub,
+            )
+        });
+    if !matches
+        || !matches!(
+            event.kind,
+            ApprovalEventKind::OutcomeSucceeded | ApprovalEventKind::ReconciledExecuted
+        )
+    {
+        return Err(ApprovalError::Invalid("receipt does not match the approved action").into());
+    }
+    sqlx::query(
+        "INSERT INTO runtime_evidence (event_id, tenant_id, approval_id, job_id, kind, occurred_at, detail)
+         VALUES ($1, $2, $3, $4, 'target_receipt', $5,
+                 jsonb_build_object('event_id', $6::uuid, 'attempt', $7::bigint, 'target', $8::text, 'receipt', $9::jsonb))",
+    ).bind(format!("target_receipt:{}", event.id)).bind(&request.tenant_id).bind(request.id)
+        .bind(request.job_id).bind(event.happened_at).bind(event.id).bind(event.attempt.map(i64::from))
+        .bind(&action.target).bind(Json(receipt)).execute(&mut **transaction).await?;
+    Ok(())
+}
+
 async fn insert_events(
     transaction: &mut Transaction<'_, Postgres>,
     events: &[ApprovalEvent],
@@ -1527,6 +1566,7 @@ impl ApprovalStore for PgApprovalStore {
         attempt: u32,
         kind: ApprovalEventKind,
         error_code: Option<String>,
+        receipt: Option<&NoteReceipt>,
         now: OffsetDateTime,
     ) -> Result<ApprovalEvent, ApprovalStoreError> {
         if !kind.is_outcome() {
@@ -1568,6 +1608,15 @@ impl ApprovalStore for PgApprovalStore {
             now,
         )?;
         insert_event(&mut transaction, &event).await?;
+        if let Some(receipt) = receipt {
+            insert_note_receipt(&mut transaction, &request, &event, action, receipt).await?;
+        } else if action.tool_name == crate::domain::note::JOB_TYPE
+            && kind == ApprovalEventKind::OutcomeSucceeded
+        {
+            return Err(
+                ApprovalError::Invalid("record note success requires a target receipt").into(),
+            );
+        }
         transaction.commit().await?;
 
         Ok(event)
@@ -1614,7 +1663,8 @@ impl AdmissionStore for PgApprovalStore {
             0,
             job.job_type.clone(),
             job.input.clone(),
-            job.customer_id.clone(),
+            spec.target
+                .or_else(|| job.customer_id.clone()),
             spec.risk_classes,
             spec.policy_version,
             now,

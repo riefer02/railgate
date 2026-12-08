@@ -317,6 +317,7 @@ make them wrong:
 - 0014 signed call-ledger anchors and prune tombstones
 - 0015 release and recovery (image provenance, rollback, retention)
 - 0016 output quality and accounting (sampling, human review, invoices, artifact accounting)
+- 0017 record-note dispatch, target receipts, and independent runtime evidence
 
 Cross-service correlation and the evidence envelope are specified in
 [observability-evidence.md](observability-evidence.md).

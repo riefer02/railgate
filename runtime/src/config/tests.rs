@@ -333,6 +333,46 @@ fn production_requires_database_identity_and_a_connector() {
 }
 
 #[test]
+fn the_note_tool_requires_https_outside_development_and_exact_approval_scope() {
+    let mut pairs = production();
+    pairs.retain(|(name, _)| *name != "RUNTIME_CONNECTOR_BASE_URL");
+    pairs.extend([
+        ("RUNTIME_NOTE_TOOL_URL", "http://notes.example.com"),
+        (
+            "RUNTIME_NOTE_TOOL_SIGNING_KEY_PEM",
+            "test-key-redacted-by-config",
+        ),
+    ]);
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Invalid("RUNTIME_NOTE_TOOL_URL")
+    );
+    pairs.push(("RUNTIME_NOTE_TOOL_URL", "https://notes.example.com/"));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Invalid("RUNTIME_APPROVAL_TYPES for records.note.create")
+    );
+    pairs.extend([
+        ("RUNTIME_APPROVAL_TYPES", "records.note.create"),
+        ("RUNTIME_ACTION_SCOPES", "records.note.create=data:read"),
+    ]);
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Invalid("RUNTIME_ACTION_SCOPES for records.note.create")
+    );
+    pairs.push((
+        "RUNTIME_ACTION_SCOPES",
+        "records.note.create=records:note:write",
+    ));
+    let config = Config::from_source(source(&pairs)).expect("note-only deployment config");
+    assert!(!format!("{config:?}").contains("test-key-redacted-by-config"));
+    assert_eq!(
+        config.note_tool.unwrap().origin,
+        "https://notes.example.com"
+    );
+}
+
+#[test]
 fn approval_policy_settings_are_validated() {
     let mut pairs = base();
     pairs.push(("RUNTIME_APPROVAL_TYPES", "report.generate, invoice.update"));

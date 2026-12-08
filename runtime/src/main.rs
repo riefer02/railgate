@@ -169,7 +169,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => Arc::new(engine::UnconfiguredConnector),
     };
-    let engine = Arc::new(engine::Engine::new(connector));
+    let note_tool = config
+        .note_tool
+        .as_ref()
+        .map(|config| {
+            api_runtime::record_notes::RecordNotes::new(config)
+                .map(|tool| Arc::new(tool) as Arc<dyn engine::Connector>)
+        })
+        .transpose()?;
+    let engine = Arc::new(engine::Engine::new(connector).with_note_tool(note_tool));
     let evidence: Arc<dyn evidence::EvidenceSink> = Arc::new(evidence::StdoutEvidenceSink);
     let base_worker = worker::WorkerConfig {
         id: config.worker_id.clone(),
