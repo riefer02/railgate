@@ -206,6 +206,10 @@ jobs:
         with:
           workspaces: runtime
       - run: cargo test --all-targets --all-features --locked
+      - name: Verify record-note dispatch, crash recovery, and evidence
+        run: |
+          cargo build --bins --features mock-idp --locked
+          python3 ../scripts/check_record_note_recovery.py
       - name: Run held-out reference evaluation
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: cargo test --locked --all-features --lib reference_eval_held_out -- --ignored --nocapture

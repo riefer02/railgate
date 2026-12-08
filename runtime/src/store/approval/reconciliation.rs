@@ -6,7 +6,10 @@ use sqlx::Row as _;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{ApprovalStoreError, PgApprovalStore, insert_event, request_by_id};
+use super::{
+    ApprovalStoreError, PgApprovalStore, insert_event, insert_note_receipt, record_for,
+    request_by_id,
+};
 use crate::domain::{ActionId, Actor, ApprovalError, ApprovalEvent, ApprovalEventKind, JobState};
 
 #[derive(Debug, Serialize)]
@@ -33,6 +36,7 @@ pub struct Reconciliation {
     pub outcome: VerifiedOutcome,
     pub actor: Actor,
     pub reason: String,
+    pub target_receipt: Option<crate::domain::note::NoteReceipt>,
     pub now: OffsetDateTime,
 }
 
@@ -128,6 +132,22 @@ impl ReconciliationStore for PgApprovalStore {
             return Err(ApprovalError::OutcomeAlreadyRecorded.into());
         }
 
+        let record = record_for(&mut transaction, request).await?;
+        let action = record
+            .items
+            .iter()
+            .find(|item| item.action.id == resolution.action_id)
+            .map(|item| &item.action)
+            .ok_or(ApprovalError::Invalid("reconciliation action"))?;
+        if kind == ApprovalEventKind::ReconciledExecuted
+            && action.tool_name == crate::domain::note::JOB_TYPE
+            && resolution.target_receipt.is_none()
+        {
+            return Err(ApprovalError::Invalid(
+                "record note reconciliation requires the target receipt",
+            )
+            .into());
+        }
         let receipt = ApprovalEvent::new(
             approval_id,
             Some(resolution.action_id),
@@ -139,6 +159,10 @@ impl ReconciliationStore for PgApprovalStore {
             resolution.now,
         )?;
         insert_event(&mut transaction, &receipt).await?;
+        if let Some(target) = &resolution.target_receipt {
+            insert_note_receipt(&mut transaction, &record.request, &receipt, action, target)
+                .await?;
+        }
         transaction.commit().await?;
         Ok(receipt)
     }

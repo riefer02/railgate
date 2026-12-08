@@ -16,8 +16,8 @@ never reads the gateway database. It inherits these risks:
 | Job access | Reads and cancellation look up the job by authenticated tenant and job ID. Within the tenant the API requires the requester with the original customer grant or an approver | Approvers can act across customers in their tenant. The IdP controls the role and tenant claims |
 | Token/key substitution | No forwarded identity is believed; the runtime validates the token itself | `RUNTIME_JWKS_URL` over plaintext HTTP is a deployment error, not blocked outside production |
 | Unbounded work | Shared per-tenant admission and running-claim limits, body ceiling, lease and max attempts | A tenant can accumulate backlog up to its configured admission cap |
-| Evidence loss or rewrite | The runtime commits job lifecycle and approval evidence in Postgres and provides resumable export | Retention and database loss can remove unarchived evidence. The runtime journal has no external signed checkpoint, and live stdout is best effort |
-| Approval bypass | The runtime gates configured job types, binds scopes and payload hashes to actions, and records decisions and outcomes. Before dispatch the worker checks the action against the admission grant and consumes the action under its lease | Decisions check approver authority and may queue work before the worker's scope check. A write connector still needs delegated credentials, target-side authorization, and evidence of the effect (ADR 0012 and ADR 0013) |
+| Evidence loss or rewrite | The runtime commits job lifecycle and approval evidence in Postgres. An operator can separately seal journal windows and compare note receipts with the target | Retention and database loss can remove unsealed events. The seal covers evidence visible at capture. Live stdout is best effort. [ADR 0017](adr/0017-record-note-tool-and-runtime-evidence.md) |
+| Approval bypass | Before dispatch the worker checks the approved action against the admission grant and consumes it under its lease. The note target requires an action-scoped credential and an active record grant | An approval decision can queue work before the worker's scope check. The note signer trusts runtime approval state. Someone with the signing key can obtain the authority of an active target grant. [ADR 0012](adr/0012-action-bound-approvals.md), [ADR 0017](adr/0017-record-note-tool-and-runtime-evidence.md) |
 
 ## Trust boundaries
 
@@ -97,9 +97,9 @@ never reads the gateway database. It inherits these risks:
   `RUNTIME_CONNECTOR_ALLOW_STATIC_TOKEN=true` explicitly accepts that model.
 - Record-level authorization remains in the MCP server or data API; the gateway must
   not become the only authorization layer.
-- Independent evidence for the runtime journal and the gateway control-plane audit
-  remains open. The gateway call-ledger manifest covers the opted-in call ledger
-  through its last signed checkpoints. [ADR 0014](adr/0014-ledger-anchors.md)
+- Independent evidence for the gateway control-plane audit remains open. The gateway
+  call-ledger manifest and runtime journal archive cover separate evidence streams.
+  [ADR 0014](adr/0014-ledger-anchors.md), [ADR 0017](adr/0017-record-note-tool-and-runtime-evidence.md)
 - Approval for high-risk tools is enforceable for the admission-gated job shape: the
   runtime gates configured types, records payload-bound decisions, and the worker
   consumes the approved action before executing and supports a connector checkpoint.

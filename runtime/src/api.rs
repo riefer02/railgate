@@ -71,6 +71,7 @@ pub struct ApprovalPolicy {
     pub ttl: Duration,
     pub approver_role: String,
     pub required_scopes: Vec<String>,
+    pub note_target: Option<String>,
 }
 
 impl Default for ApprovalPolicy {
@@ -82,6 +83,7 @@ impl Default for ApprovalPolicy {
             ttl: Duration::from_secs(86_400),
             approver_role: "approver".to_owned(),
             required_scopes: Vec::new(),
+            note_target: None,
         }
     }
 }
@@ -95,6 +97,10 @@ impl ApprovalPolicy {
             ttl: config.approval_ttl,
             approver_role: config.approver_role.clone(),
             required_scopes: config.required_scopes.clone(),
+            note_target: config
+                .note_tool
+                .as_ref()
+                .map(|tool| tool.origin.clone()),
         }
     }
 
@@ -266,13 +272,37 @@ async fn create_job(
         return Err(ApiError::forbidden("token is missing an action scope"));
     }
 
+    let target = if body.job_type == crate::domain::note::JOB_TYPE {
+        let target = state
+            .policy
+            .note_target
+            .as_ref()
+            .ok_or_else(ApiError::unavailable)?;
+        if customer_id.is_none()
+            || !claims
+                .scopes
+                .iter()
+                .any(|scope| scope == crate::domain::note::SCOPE)
+        {
+            return Err(ApiError::forbidden(
+                "record notes require a customer and note scope",
+            ));
+        }
+        if crate::domain::note::RecordNote::parse(&body.input).is_none() {
+            return Err(ApiError::bad_request("invalid record note"));
+        }
+        Some(target.clone())
+    } else {
+        None
+    };
+
     let action_scopes = state
         .policy
         .action_scopes_for(&body.job_type)
         .to_vec();
     let idempotency = idempotency(&headers, &body)?;
     let (parent_trace_id, parent_span_id, parent_trace_flags) = trace_context(&headers);
-    let requires_approval = state.policy.requires(&body.job_type);
+    let requires_approval = target.is_some() || state.policy.requires(&body.job_type);
     let new = NewJob {
         job_type: body.job_type,
         input: body.input,
@@ -296,7 +326,11 @@ async fn create_job(
             .ok_or_else(ApiError::unavailable)?;
         let spec = ApprovalSpec {
             mode: ApprovalMode::Single,
-            risk_classes: vec![state.policy.risk],
+            risk_classes: vec![if target.is_some() {
+                RiskClass::ArtifactWrite
+            } else {
+                state.policy.risk
+            }],
             scopes: action_scopes,
             requested_by: Actor {
                 sub: claims.subject.clone(),
@@ -304,6 +338,7 @@ async fn create_job(
             },
             policy_version: APPROVAL_POLICY_VERSION.to_owned(),
             step_id: "job".to_owned(),
+            target,
             expires_at: time::OffsetDateTime::now_utc()
                 + time::Duration::seconds(crate::config::duration_seconds(state.policy.ttl)),
         };
@@ -579,6 +614,7 @@ struct ReconciliationRequest {
     attempt: u32,
     outcome: crate::store::approval::reconciliation::VerifiedOutcome,
     reason: String,
+    target_receipt: Option<crate::domain::note::NoteReceipt>,
 }
 
 async fn reconcile_approval(
@@ -604,6 +640,7 @@ async fn reconcile_approval(
             iss: Some(claims.issuer),
         },
         reason: request.reason,
+        target_receipt: request.target_receipt,
         now: time::OffsetDateTime::now_utc(),
     };
     Ok(Json(

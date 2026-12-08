@@ -488,6 +488,10 @@ new policy fields before replacing the binaries.
 
 ## Back up and restore
 
+Seal runtime journal windows into an independently retained archive before pruning.
+The record-note tool also keeps receipts at its target for reconciliation after a
+runtime recovery. [Record-note setup and evidence verification](record-note-tool.md)
+
 Back up Postgres on a schedule and test a restore into an empty database before relying on
 it. The gateway and runtime databases are independent: a gateway restore does not restore
 jobs or approvals, and vice versa.

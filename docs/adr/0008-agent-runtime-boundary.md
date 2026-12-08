@@ -156,7 +156,8 @@ it references the job and step for traceability and hashes the exact action payl
 it cannot be edited or replayed. Admission, the decision API, and worker consumption
 are implemented, along with per-item decisions, revocation/expiry/outcome events,
 retention, and the connector checkpoint. See [ADR 0012](0012-action-bound-approvals.md).
-A real write connector still needs the deployment scope policy and audit review.
+The record-note write path applies a target-specific grant and records a target receipt.
+The generic delegated credential exchange remains open. [ADR 0017](0017-record-note-tool-and-runtime-evidence.md)
 
 ## Non-goals
 
