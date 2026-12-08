@@ -521,7 +521,10 @@ then resume export when the runtime is back and deduplicate by `event_id`.
 Before starting a runtime that can write to a target, use target-side history
 to account for actions that may have executed after the recovery point. Once
 the runtime is up, verify archive pagination and check the reconciliation queue.
-Run `just test-runtime-restore` to rehearse this on fresh clusters.
+Run `just test-runtime-restore` to rehearse this on fresh clusters with repository
+fixtures. A passing drill reports 130 replayable events, 16 preserved unresolved
+attempts, a working resume cursor, and one identified post-backup commit. Rehearse
+separately with a representative deployment backup to measure its recovery targets.
 
 For a deployment recovery drill, record a probe job's ID, submission time,
 terminal state, journal event IDs, and target receipt in an independent archive.
@@ -725,11 +728,21 @@ run, leave `RUNTIME_OPS_BIND` unset.
 - **Cancellation.** The job owner with the original customer grant or a tenant
   approver can cancel idempotently. The worker observes the lost claim at lease
   renewal. The target can still complete an external request it accepted.
+- **Shared deployments.** Job lookups and cancellation use the authenticated tenant.
+  Approvers can access jobs across customers within that tenant. Before sharing a
+  deployment, verify IdP claims and role assignment, connector credential partitions,
+  tenant-scoped administration, and archive access. The runtime has no startup check
+  for a shared deployment.
 - **Approvals.** The domain/store, `0010_approvals`/`0012_approval_lifecycle`,
   `awaiting_approval`, admission policy, pending/per-job/decision/revoke endpoints,
   expiry sweep, append-only outcomes, dashboard, worker consumption, per-item decisions,
   approval retention, and the connector checkpoint are in place. A real write connector
   still needs the deployment scope policy and audit review (ADR 0012).
+- **Decision-time scope limits.** The decision API checks the approver's tenant and role.
+  It can record an approval without rechecking the requester's admitted scopes. Before
+  dispatch, the worker checks the approved action and current policy against the
+  original grant. An approval can therefore put a job in the queue that later fails
+  with `approval_scope_changed`.
 - **Migration.** The runtime uses its own database. Production startup verifies
   the schema history. Run `api-runtime migrate` with the candidate runtime image
   and a separate migration credential first.
@@ -762,18 +775,19 @@ run, leave `RUNTIME_OPS_BIND` unset.
     `OAUTH_TOKEN_ENDPOINT` on 443; a default-deny NetworkPolicy will otherwise block
     every OAuth request.
 11. `DATA_AUDIT_ENABLED` is true and the data-audit tables are in the backup set. If any
-    route uses a `sequence` policy, include `call_ledger`, `run_state`, and `run_tools`
-    in the backup set too, and schedule `admin ledger verify` at least as often as the
-    retention window.
+    route uses a `sequence` policy, include `call_ledger`, `run_state`, `run_tools`,
+    and `ledger_anchors`. Close each UTC day and verify it against the separately
+    retained manifest and tip. [Ledger anchors](ledger-anchors.md)
 12. Tool policies are `off` or an explicit allow-list; a route left in `off` mode
     is a deliberate decision, not an oversight.
 13. The runtime has its own database and migrations. Run `just test-migrations-runtime`
     before deploying, set `RUNTIME_DATABASE_URL` independently of `DATABASE_URL`, and
     allow egress to the IdP's JWKS URL and the connector host from the runtime pod.
     `RUNTIME_APPROVAL_TYPES` is empty until an approval policy is configured.
-14. Back up the runtime job and approval tables. Archive `GET /approvals/events`
-    before enabling a write connector, and keep the archive within approval retention.
-    Verify target-side idempotency and reconciliation in the target sandbox.
+14. Back up the runtime job and approval tables. Archive job lifecycle evidence and
+    `GET /approvals/events` before their respective retention windows. Verify
+    target-side idempotency and reconciliation in the target sandbox before enabling
+    a write connector.
 15. A configured production reference connector requires
     `RUNTIME_CONNECTOR_TENANT` and `RUNTIME_CONNECTOR_CUSTOMER`. If a static read
     credential is explicitly enabled, bind its origin and permissions to that

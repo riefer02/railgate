@@ -825,8 +825,8 @@ fn json_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
         })
 }
 
-/// A tenant is not an authorization boundary for job reads. The requester and
-/// approvers may see a job; everyone else gets the same 404 as a missing row.
+/// The store lookup scopes the job by tenant. Within that tenant the requester
+/// with the original customer grant and approvers may access the job.
 fn require_job_access(state: &AppState, claims: &Claims, job: &Job) -> Result<(), ApiError> {
     if state.policy.is_approver(claims)
         || (job.subject.as_deref() == Some(claims.subject.as_str())

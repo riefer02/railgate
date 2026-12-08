@@ -273,11 +273,11 @@ The lifecycle is wired; the remaining slices are listed at the end:
   planned actions; the worker parks the running job in one transaction, and on
   resume dispatches the consumed approved actions one at a time. The consumption
   row reserves an attempt and the receipt is a separate append-only event.
-- **Identity and grant enforcement:** `Claims` now carries `iss`, scopes, and
-  roles, so an approval can record an approver issuer and the API can require an
-  approver role. The runtime still does not check that an action stays inside the
-  caller's original scope grant; enforce that at admission and consumption
-  before the connector can write. "Approval gates, it never grants."
+- **Identity and grant enforcement.** The decision API checks the tenant and
+  approver role and records the issuer. Admission checks the caller's scopes and
+  persists the grant. Before connector dispatch, the worker compares the current
+  policy and the approved action's scopes against that original grant. Recording
+  a decision can release the job into the queue. The worker's scope check still applies.
 - **Evidence:** `runtime.job.approval_requested`, `approval_granted`,
   `approval_denied`, `approval_consumed`, `approval_revoked`, `approval_expired`,
   and `approval_outcome` are emitted. Approval lifecycle changes also enter

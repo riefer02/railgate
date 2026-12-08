@@ -89,8 +89,8 @@ gateway does not interpret the state machine or the payload. The wire contract i
 
 ## Consequences
 
-- The first slice is one crate, one table, one worker, one connector, and one
-  evidence builder. There is no framework to outgrow.
+- The first slice used one worker loop. The runtime now runs a bounded worker
+  pool per replica, with shared admission and running limits enforced in Postgres.
 - A job survives a process restart because its state is a row, not a stack.
 - The runtime tests do not need the gateway's database. The Postgres store test
   is gated on `RUNTIME_DATABASE_URL`, so the gateway gate never applies runtime
@@ -114,9 +114,9 @@ gateway does not interpret the state machine or the payload. The wire contract i
 
 ## Revisit when
 
-- The worker needs concurrency beyond one job per process, or timers and
-  fan-out that a row state machine makes awkward; then introduce a workflow
-  engine behind the same `JobStore`/worker seam.
+- Workflows need durable multi-step timers, fan-out, or coordination across
+  services. Evaluate workflow engines when a concrete workflow needs those
+  semantics.
 - IdP revocation semantics need a step-boundary test; the validator checks the
   token at admission, not every worker call.
 - The first write tool lands; complete the deployment scope policy and audit review
