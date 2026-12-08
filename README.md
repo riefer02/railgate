@@ -87,8 +87,8 @@ The fastest path is the container stack:
 ```bash
 cp .env.example .env          # set a local Postgres password
 docker compose up -d --build  # gateway, runtime, mock IdP, Postgres, and the runtime DB
-curl -fsS --retry 15 --retry-connrefused http://localhost:8080/ready
-curl -fsS --retry 15 --retry-connrefused http://localhost:8082/ready
+curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://localhost:8080/ready
+curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://localhost:8082/ready
 ```
 
 The gateway starts without upstream routes. The runtime starts with its job API

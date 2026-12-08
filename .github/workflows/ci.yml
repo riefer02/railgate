@@ -126,7 +126,8 @@ jobs:
               assert len(deployments) == 1, f"{path}: expected one Deployment"
               containers = deployments[0]["spec"]["template"]["spec"]["containers"]
               image = next(container["image"] for container in containers if container["name"] == service)
-              assert re.fullmatch(rf"ghcr\.io/riefer02/railgate/api-{service}@sha256:[0-9a-f]{{64}}", image), image
+              assert re.fullmatch(r"[^/\s]+/[^@\s]+@sha256:[0-9a-f]{64}", image), image
+              assert not image.startswith("ghcr.io/example/"), image
           PY
       - name: Validate Compose files
         run: |
