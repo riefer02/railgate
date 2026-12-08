@@ -116,3 +116,29 @@ fn sampler(sampler: TraceSampler) -> Sampler {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sampler_variant_maps_to_its_sdk_equivalent() {
+        assert!(matches!(sampler(TraceSampler::AlwaysOn), Sampler::AlwaysOn));
+        assert!(matches!(
+            sampler(TraceSampler::AlwaysOff),
+            Sampler::AlwaysOff
+        ));
+        assert!(matches!(
+            sampler(TraceSampler::ParentBasedAlwaysOn),
+            Sampler::ParentBased(_)
+        ));
+        assert!(matches!(
+            sampler(TraceSampler::TraceIdRatio(0.25)),
+            Sampler::TraceIdRatioBased(_)
+        ));
+        assert!(matches!(
+            sampler(TraceSampler::ParentBasedTraceIdRatio(0.25)),
+            Sampler::ParentBased(_)
+        ));
+    }
+}

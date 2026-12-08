@@ -349,6 +349,10 @@ impl BreakerRegistry {
     pub(crate) fn record_success(&self, upstream: &str) {
         let mut breakers = self.lock();
 
+        // `check` and `record_failure` already evict at the cap; leaving this
+        // path out let the map grow with every upstream ever seen.
+        evict_breaker_if_full(&mut breakers, upstream);
+
         if let Some(breaker) = breakers.get_mut(upstream) {
             breaker.state = State::Closed { failures: 0 };
             breaker.last_used = Instant::now();
@@ -675,6 +679,23 @@ mod tests {
         assert!(
             registry.check("recent").is_err(),
             "a live circuit must survive a full registry"
+        );
+    }
+
+    #[test]
+    fn record_success_does_not_grow_a_full_breaker_registry() {
+        let registry = BreakerRegistry::new(&limits());
+
+        for index in 0..MAX_TRACKED_UPSTREAMS {
+            registry.record_success(&format!("upstream-{index}"));
+        }
+
+        registry.record_success("one-more");
+
+        assert_eq!(
+            registry.lock().len(),
+            MAX_TRACKED_UPSTREAMS,
+            "successes must respect the same cap as checks and failures"
         );
     }
 

@@ -200,10 +200,14 @@ async fn reject_untrusted_origin(
         .get_all(header::ORIGIN)
     {
         let Ok(origin) = origin.to_str() else {
+            tracing::warn!("origin header is not valid ASCII; rejecting the request");
             return AppError::Forbidden.into_response();
         };
 
         if !allowed.contains(&origin.to_ascii_lowercase()) {
+            // A CORS lockout is otherwise invisible: the client sees a 403 and
+            // the gateway logs nothing that names the origin it refused.
+            tracing::warn!(origin, "origin is not in the allow-list");
             return AppError::Forbidden.into_response();
         }
     }

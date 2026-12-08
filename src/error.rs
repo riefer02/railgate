@@ -62,7 +62,7 @@ pub enum AppError {
     BadGateway,
     #[error("service unavailable")]
     ServiceUnavailable,
-    #[error("internal error: {source}")]
+    #[error("internal error")]
     Internal {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -175,18 +175,31 @@ struct ErrorBody {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let status = self.status();
+        let request_id = crate::request_context::current();
 
         if status.is_server_error() {
-            tracing::error!(error = %self, "request failed");
+            // `Display` never carries the source: a future `reqwest::Error`
+            // would put the request URL and query string in this line.
+            tracing::error!(
+                error = %self,
+                code = self.code(),
+                request_id = request_id.as_deref().unwrap_or("-"),
+                "request failed"
+            );
         } else {
-            tracing::debug!(error = %self, "request rejected");
+            tracing::debug!(
+                error = %self,
+                code = self.code(),
+                request_id = request_id.as_deref().unwrap_or("-"),
+                "request rejected"
+            );
         }
 
         let body = ErrorEnvelope {
             error: ErrorBody {
                 code: self.code(),
                 message: self.public_message(),
-                request_id: crate::request_context::current(),
+                request_id,
             },
         };
 
@@ -563,5 +576,18 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn internal_display_never_echoes_the_source() {
+        // A wrapped `reqwest::Error` would put the request URL in its
+        // `Display`. `Error::source` stays available to the caller, but the
+        // log line rendered by `Display` must not carry it.
+        let error = AppError::internal(std::io::Error::other(
+            "https://upstream.example/?token=secret",
+        ));
+
+        assert_eq!(error.to_string(), "internal error");
+        assert!(std::error::Error::source(&error).is_some());
     }
 }

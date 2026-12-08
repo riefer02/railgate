@@ -36,13 +36,17 @@ pub(crate) async fn ready(State(state): State<AppState>) -> StatusCode {
     }
 
     let healthy = state.readiness.check(&state.db).await;
-    metrics::gauge!(crate::metric_names::READY).set(if healthy { 1.0 } else { 0.0 });
+    metrics::gauge!(crate::metric_names::READY).set(if healthy.is_ok() { 1.0 } else { 0.0 });
 
-    if healthy {
-        StatusCode::OK
-    } else {
-        tracing::warn!("readiness check failed: database unreachable");
-        StatusCode::SERVICE_UNAVAILABLE
+    match healthy {
+        Ok(()) => StatusCode::OK,
+        Err(failure) => {
+            tracing::warn!(
+                ?failure,
+                "readiness check failed: the database probe did not succeed"
+            );
+            StatusCode::SERVICE_UNAVAILABLE
+        }
     }
 }
 

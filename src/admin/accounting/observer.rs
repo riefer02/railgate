@@ -232,7 +232,9 @@ pub(crate) fn spawn(
             {
                 Ok(Some(started_at)) => break started_at,
                 Ok(None) => {}
-                Err(_) => tracing::warn!("could not read the artifact registration cutover"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the artifact registration cutover")
+                }
             }
             tokio::time::sleep(Duration::from_secs(15)).await;
         };
@@ -241,8 +243,12 @@ pub(crate) fn spawn(
             match completion_page(&runtime, started_at, cursor.clone()).await {
                 Ok(jobs) => {
                     for job in &jobs {
-                        if register(&gateway, job).await.is_err() {
-                            tracing::warn!(job_id = %job.id, "runtime artifact registration failed");
+                        if let Err(error) = register(&gateway, job).await {
+                            tracing::warn!(
+                                %error,
+                                job_id = %job.id,
+                                "runtime artifact registration failed"
+                            );
                         }
                     }
                     cursor = jobs
@@ -256,7 +262,9 @@ pub(crate) fn spawn(
                     // late can have a timestamp behind the previous cursor.
                     cursor = None;
                 }
-                Err(_) => tracing::warn!("could not read the runtime completion feed"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the runtime completion feed")
+                }
             }
             tokio::time::sleep(Duration::from_secs(15)).await;
         }

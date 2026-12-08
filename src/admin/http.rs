@@ -45,7 +45,7 @@ pub(crate) fn router(
             .then(|| Arc::new(RateLimiter::new(rate_limit_per_minute))),
     };
 
-    Router::new()
+    let protected = Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/tenants", post(create_tenant).get(list_tenants))
         .route(
@@ -86,9 +86,17 @@ pub(crate) fn router(
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_admin,
-        ))
+        ));
+
+    // The review shell is a static asset pair. It is its own router so that
+    // "unauthenticated" is a named decision, not a consequence of where a
+    // `.route(...)` line sits relative to `route_layer`.
+    let public = Router::new()
         .route("/quality/review", get(quality_review_page))
-        .route("/quality/review.js", get(quality_review_script))
+        .route("/quality/review.js", get(quality_review_script));
+
+    protected
+        .merge(public)
         .layer(
             tower::ServiceBuilder::new()
                 .layer(tower_http::request_id::SetRequestIdLayer::x_request_id(
@@ -98,7 +106,20 @@ pub(crate) fn router(
                     crate::request_context::scope_request_id,
                 ))
                 .layer(tower_http::request_id::PropagateRequestIdLayer::x_request_id())
-                .layer(tower_http::trace::TraceLayer::new_for_http())
+                .layer(
+                    tower_http::trace::TraceLayer::new_for_http().make_span_with(
+                        |request: &axum::http::Request<_>| {
+                            // Query strings carry tenant and principal
+                            // identifiers; the span records the path only,
+                            // matching the data plane.
+                            tracing::info_span!(
+                                "admin_request",
+                                method = %request.method(),
+                                path = %request.uri().path(),
+                            )
+                        },
+                    ),
+                )
                 // Control-plane payloads are tiny; this keeps a mistaken or
                 // compromised operator from turning a JSON body into memory.
                 .layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)),
@@ -131,6 +152,7 @@ async fn quality_review_script() -> impl IntoResponse {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct QualityQueueQuery {
     tenant: String,
     day: String,
@@ -142,6 +164,15 @@ async fn quality_queue(
     ApiQuery(query): ApiQuery<QualityQueueQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     actor.require(AdminScope::QualityReview)?;
+
+    if query.tenant.trim().is_empty() {
+        return Err(AppError::bad_request("tenant must not be blank"));
+    }
+
+    if query.tenant.len() > 128 {
+        return Err(AppError::bad_request("tenant must be at most 128 bytes"));
+    }
+
     let queue = state
         .service
         .quality_queue(&query.tenant, &query.day)
@@ -1111,11 +1142,38 @@ mod tests {
             "/v1/routes?limt=5",
             "/v1/data-audit?before_id=1",
             "/v1/audit?tenant=acme",
+            "/v1/quality/queue?tenant=acme&day=2026-12-08&limt=5",
         ] {
             let response = router_with_token("secret")
                 .oneshot(
                     Request::builder()
                         .uri(uri)
+                        .header("authorization", "Bearer secret")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn quality_queue_rejects_a_blank_or_oversized_tenant() {
+        let oversized = format!(
+            "/v1/quality/queue?tenant={}&day=2026-12-08",
+            "a".repeat(129)
+        );
+
+        for uri in [
+            "/v1/quality/queue?tenant=&day=2026-12-08".to_owned(),
+            oversized,
+        ] {
+            let response = router_with_token("secret")
+                .oneshot(
+                    Request::builder()
+                        .uri(&uri)
                         .header("authorization", "Bearer secret")
                         .body(Body::empty())
                         .unwrap(),

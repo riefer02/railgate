@@ -81,6 +81,15 @@ pub(crate) enum OAuthError {
     Unavailable,
 }
 
+/// Clears the single-flight flag even if the refresh future panics.
+struct RefreshingGuard<'a>(&'a AtomicBool);
+
+impl Drop for RefreshingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl OAuth {
     pub(crate) fn new(config: &OAuthConfig) -> Result<Self, String> {
         let algorithms = config
@@ -426,7 +435,7 @@ fn validate_claim_lengths(claims: &Claims) -> Result<(), OAuthError> {
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct Claims {
     sub: String,
     #[serde(default)]
@@ -589,13 +598,12 @@ impl JwksCache {
         let cache = Arc::clone(self);
 
         tokio::spawn(async move {
+            // The flag clears on every exit path, including a panic in
+            // `refresh`. Clearing it after the await left it stuck forever.
+            let _refreshing = RefreshingGuard(&cache.refreshing);
             if let Err(error) = cache.refresh(false).await {
-                tracing::debug!(?error, "background JWKS refresh failed");
+                tracing::warn!(?error, "background JWKS refresh failed");
             }
-
-            cache
-                .refreshing
-                .store(false, Ordering::Release);
         });
     }
 
@@ -724,6 +732,8 @@ impl JwksCache {
                 Ok(())
             }
             Err(error) => {
+                metrics::counter!(crate::metric_names::OAUTH_JWKS_REFRESH_FAILURES_TOTAL)
+                    .increment(1);
                 // A transient JWKS failure must not discard a usable cache.
                 if state
                     .fetched_at
@@ -746,7 +756,7 @@ impl JwksCache {
             .get(&self.uri)
             .send()
             .await
-            .map_err(|_| "JWKS request failed".to_owned())?;
+            .map_err(|error| format!("JWKS request failed ({})", transport_kind(&error)))?;
 
         if !response.status().is_success() {
             return Err(format!("JWKS returned HTTP {}", response.status()));
@@ -763,7 +773,7 @@ impl JwksCache {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| "JWKS body failed".to_owned())?
+            .map_err(|error| format!("JWKS body failed ({})", transport_kind(&error)))?
         {
             if bytes.len().saturating_add(chunk.len()) > MAX_JWKS_BYTES {
                 return Err("JWKS response is too large".to_owned());
@@ -796,6 +806,18 @@ impl JwksCache {
         }
 
         Ok(JwkSet { keys })
+    }
+}
+
+/// The failure class without the message: reqwest's `Display` includes the
+/// request URL, which must never be logged.
+fn transport_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else {
+        "request"
     }
 }
 

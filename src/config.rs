@@ -854,6 +854,24 @@ impl Config {
     }
 }
 
+/// Substrings that only ever appear in the example file or a development
+/// default. Rejecting `CHANGE_ME` alone let `.env.example`'s
+/// `replace-with-...` values through production validation.
+const PLACEHOLDER_MARKERS: &[&str] = &[
+    "change_me",
+    "replace-with",
+    "another-long-token",
+    "dev-pepper",
+    "your-local",
+];
+
+fn is_placeholder(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    PLACEHOLDER_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
 fn validate(config: &Config, problems: &mut Vec<String>) {
     if config.environment.is_production()
         && !config
@@ -956,9 +974,8 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
     if environment.is_production()
         && let Some(token) = &config.telemetry.metrics_token
     {
-        if token.expose().contains("CHANGE_ME") {
-            problems
-                .push("METRICS_TOKEN still contains the example placeholder CHANGE_ME".to_owned());
+        if is_placeholder(token.expose()) {
+            problems.push("METRICS_TOKEN still uses an example placeholder".to_owned());
         }
 
         if token.expose().len() < 32 {
@@ -1142,25 +1159,15 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
             problems.push("DEV_API_KEY_SECRET must not be set in production".to_owned());
         }
 
-        if database
-            .url
-            .expose()
-            .contains("CHANGE_ME")
-        {
-            problems
-                .push("DATABASE_URL still contains the example placeholder CHANGE_ME".to_owned());
+        if is_placeholder(database.url.expose()) {
+            problems.push("DATABASE_URL still uses an example placeholder".to_owned());
         }
 
         if let Some(oauth) = &config.oauth
             && let Some(exchange) = &oauth.token_exchange
-            && exchange
-                .client_secret
-                .expose()
-                .contains("CHANGE_ME")
+            && is_placeholder(exchange.client_secret.expose())
         {
-            problems.push(
-                "OAUTH_CLIENT_SECRET still contains the example placeholder CHANGE_ME".to_owned(),
-            );
+            problems.push("OAUTH_CLIENT_SECRET still uses an example placeholder".to_owned());
         }
 
         let pepper = auth.pepper.expose();
@@ -1172,9 +1179,8 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
             problems.push("AUTH_PEPPER must be at least 32 characters in production".to_owned());
         }
 
-        if pepper.contains("CHANGE_ME") {
-            problems
-                .push("AUTH_PEPPER still contains the example placeholder CHANGE_ME".to_owned());
+        if is_placeholder(pepper) {
+            problems.push("AUTH_PEPPER still uses an example placeholder".to_owned());
         }
 
         for (index, previous) in auth.previous_peppers.iter().enumerate() {
@@ -1188,21 +1194,17 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
                 problems.push(format!(
                     "AUTH_PREVIOUS_PEPPERS entry {index} must be at least 32 characters in production"
                 ));
-            } else if previous.contains("CHANGE_ME") {
+            } else if is_placeholder(previous) {
                 problems.push(format!(
-                    "AUTH_PREVIOUS_PEPPERS entry {index} still contains CHANGE_ME"
+                    "AUTH_PREVIOUS_PEPPERS entry {index} still uses an example placeholder"
                 ));
             }
         }
 
         for token in &admin.tokens {
-            if token
-                .token
-                .expose()
-                .contains("CHANGE_ME")
-            {
+            if is_placeholder(token.token.expose()) {
                 problems.push(format!(
-                    "ADMIN_TOKENS entry for `{}` still contains CHANGE_ME",
+                    "ADMIN_TOKENS entry for `{}` still uses an example placeholder",
                     token.name
                 ));
             }
@@ -2646,7 +2648,35 @@ mod tests {
         ]);
 
         let error = Config::from_source(&values).expect_err("placeholders");
-        assert!(error.to_string().contains("CHANGE_ME"));
+        assert!(
+            error
+                .to_string()
+                .contains("placeholder")
+        );
+    }
+
+    #[test]
+    fn production_rejects_the_env_example_replace_with_values() {
+        // These are the exact values `.env.example` ships. They are long
+        // enough to pass the length floor, so only the placeholder marker
+        // rejects them.
+        let mut values = valid_production();
+        values.insert(
+            "METRICS_TOKEN".to_owned(),
+            "replace-with-a-metrics-scrape-token".to_owned(),
+        );
+        values.insert(
+            "ADMIN_TOKEN".to_owned(),
+            "alice:replace-with-a-long-random-token:config:read".to_owned(),
+        );
+        values.insert("AUTH_PEPPER".to_owned(), "dev-pepper-change-me".to_owned());
+
+        let error = Config::from_source(&values).expect_err("example values");
+        let message = error.to_string();
+
+        assert!(message.contains("METRICS_TOKEN"), "{message}");
+        assert!(message.contains("ADMIN_TOKENS"), "{message}");
+        assert!(message.contains("AUTH_PEPPER"), "{message}");
     }
 
     #[test]

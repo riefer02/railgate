@@ -49,7 +49,7 @@ impl Readiness {
         }
     }
 
-    pub(crate) async fn check(&self, pool: &sqlx::PgPool) -> bool {
+    pub(crate) async fn check(&self, pool: &sqlx::PgPool) -> Result<(), ReadinessFailure> {
         let cached = {
             let state = self.state.lock().await;
             state.checked
@@ -58,15 +58,15 @@ impl Readiness {
         if let Some((at, ready)) = cached
             && at.elapsed() < self.ttl
         {
-            return ready;
+            return readiness(ready);
         }
 
         // A probe is already in flight. Answer from the last known value rather
         // than piling every concurrent health check onto the same mutex.
         let Ok(_probe) = self.probing.try_lock() else {
             return cached
-                .map(|(_, ready)| ready)
-                .unwrap_or(false);
+                .map(|(_, ready)| readiness(ready))
+                .unwrap_or(Err(ReadinessFailure::Cached));
         };
 
         // Another probe may have completed between the check and the lock.
@@ -78,7 +78,7 @@ impl Readiness {
         if let Some((at, ready)) = cached
             && at.elapsed() < self.ttl
         {
-            return ready;
+            return readiness(ready);
         }
 
         let now = Instant::now();
@@ -86,10 +86,10 @@ impl Readiness {
         // Bounded: a blackholed database must not hold the probe open. The
         // readiness cache would otherwise turn one hung connection into a
         // failed liveness check.
-        let healthy = tokio::time::timeout(PING_TIMEOUT, crate::db::ping(pool))
-            .await
-            .map(|result| result.is_ok())
-            .unwrap_or(false);
+        let probe = tokio::time::timeout(PING_TIMEOUT, crate::db::ping(pool)).await;
+        let healthy = probe
+            .as_ref()
+            .is_ok_and(|result| result.is_ok());
 
         let mut state = self.state.lock().await;
 
@@ -100,8 +100,36 @@ impl Readiness {
         let ready = decide(healthy, state.last_ok, now, self.grace);
         state.checked = Some((now, ready));
 
-        ready
+        if ready {
+            Ok(())
+        } else {
+            Err(match probe {
+                Err(_) => ReadinessFailure::Timeout,
+                // `decide` returns true for a healthy probe, so this arm is
+                // only reachable if that invariant changes.
+                Ok(_) => ReadinessFailure::Unavailable,
+            })
+        }
     }
+}
+
+fn readiness(ready: bool) -> Result<(), ReadinessFailure> {
+    if ready {
+        Ok(())
+    } else {
+        Err(ReadinessFailure::Cached)
+    }
+}
+
+/// Why `/ready` answers 503. The caller logs it so a pool exhaustion, a TLS
+/// refusal and a hung connection are distinguishable.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReadinessFailure {
+    Timeout,
+    Unavailable,
+    /// The answer came from the short-lived probe cache; the original cause is
+    /// no longer known.
+    Cached,
 }
 
 /// A failed check is tolerated while the last success is within the grace

@@ -490,6 +490,21 @@ pub(crate) fn evaluate(
 
             validate_name("tool", tool).map_err(|_| McpError::Malformed("invalid tool name"))?;
 
+            // The protocol defines `arguments` as an object independently of
+            // any learned schema. Checking it here keeps the rule true on a
+            // cold cache, where `SchemaValidator` fails open.
+            let arguments = message
+                .params
+                .as_ref()
+                .and_then(|params| params.get("arguments"));
+            if arguments.is_some_and(|value| !value.is_object()) {
+                return Err(McpError::InvalidArguments {
+                    tool: tool.to_owned(),
+                    id: message.id.clone(),
+                    reason: "arguments must be a JSON object".to_owned(),
+                });
+            }
+
             if !allowed.allows(tool) {
                 return Err(McpError::Denied {
                     tool: tool.to_owned(),
@@ -498,13 +513,7 @@ pub(crate) fn evaluate(
             }
 
             if let Some(validator) = validator
-                && let Err(reason) = validator.validate(
-                    tool,
-                    message
-                        .params
-                        .as_ref()
-                        .and_then(|params| params.get("arguments")),
-                )
+                && let Err(reason) = validator.validate(tool, arguments)
             {
                 return Err(McpError::InvalidArguments {
                     tool: tool.to_owned(),
@@ -605,7 +614,12 @@ pub(crate) fn rpc_error_value(code: i64, id: Option<Value>, message: &str) -> Va
 }
 
 pub(crate) fn rpc_error_body(code: i64, id: Option<Value>, message: &str) -> Vec<u8> {
-    serde_json::to_vec(&rpc_error_value(code, id, message)).unwrap_or_default()
+    serde_json::to_vec(&rpc_error_value(code, id, message)).unwrap_or_else(|_| {
+        // A `Value` always serialises; keep the response a valid JSON-RPC
+        // error rather than an empty body if that ever changes.
+        br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}"#
+            .to_vec()
+    })
 }
 
 /// Removes the `tools/call` messages at the given message indices. Returns
@@ -991,6 +1005,29 @@ mod tests {
         let allowed = policy.allowed_tools(&roles(&[]));
 
         assert!(allowed.allows("search"));
+    }
+
+    #[test]
+    fn rejects_non_object_arguments_even_without_a_learned_schema() {
+        // `SchemaValidator` fails open on a cold cache. The protocol's own
+        // object shape must still hold, so `evaluate` checks it directly.
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "search", "arguments": [] }
+        })
+        .to_string()
+        .into_bytes();
+
+        let error = evaluate(&body, &AllowedTools::All, None).expect_err("array arguments");
+
+        match error {
+            McpError::InvalidArguments { reason, .. } => {
+                assert!(reason.contains("JSON object"), "{reason}");
+            }
+            other => panic!("expected InvalidArguments, got {other:?}"),
+        }
     }
 
     #[test]

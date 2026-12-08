@@ -207,7 +207,7 @@ async fn update_outbox_gauges(pool: &PgPool) {
             // counter alone resets on restart and hides it.
             metrics::gauge!(crate::metric_names::AUDIT_OUTBOX_DEAD_LETTERED).set(dead as f64);
         }
-        Err(error) => tracing::debug!(%error, "could not read the audit outbox depth"),
+        Err(error) => tracing::warn!(%error, "could not read the audit outbox depth"),
     }
 }
 

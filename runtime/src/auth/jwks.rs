@@ -141,18 +141,28 @@ impl HttpJwks {
         let refreshing = Arc::clone(&self.refreshing);
 
         tokio::spawn(async move {
+            let _refreshing = RefreshingFlag(refreshing);
             match fetch_set(&client, &url).await {
                 Ok(set) => {
                     let mut state = cache.lock().await;
                     state.set = Some(set);
                     state.fetched = Some(Instant::now());
                 }
-                Err(_) => {
-                    tracing::warn!("background JWKS refresh failed; keeping the cached key set");
+                Err(error) => {
+                    tracing::warn!(%error, "background JWKS refresh failed; keeping the cached key set");
                 }
             }
-            refreshing.store(false, Ordering::Release);
         });
+    }
+}
+
+/// Clears the single-flight flag on drop, so a panic in the fetch cannot
+/// disable background refresh for the life of the process.
+struct RefreshingFlag(Arc<AtomicBool>);
+
+impl Drop for RefreshingFlag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 

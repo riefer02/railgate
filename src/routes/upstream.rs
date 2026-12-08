@@ -918,7 +918,12 @@ fn denial_response(batch: bool, denials: Vec<serde_json::Value>) -> Response {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/json")],
-        Body::from(serde_json::to_vec(&body).unwrap_or_default()),
+        Body::from(serde_json::to_vec(&body).unwrap_or_else(|_| {
+            // Serialising a `Value` cannot fail in practice. If it ever does,
+            // send a valid JSON-RPC error instead of an empty 200 body.
+            br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}"#
+                .to_vec()
+        })),
     )
         .into_response()
 }

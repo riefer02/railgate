@@ -294,15 +294,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .borrow()
         .unwrap_or_else(|| Instant::now() + drain_budget);
     let drain = tokio::time::timeout_at(deadline, async {
-        for handle in workers {
-            let _ = handle.await;
+        for (index, handle) in workers.into_iter().enumerate() {
+            if let Err(error) = handle.await {
+                tracing::warn!(%error, worker = index, "worker task failed during drain");
+            }
         }
-        let _ = sweep.await;
-        if let Some(handle) = retention {
-            let _ = handle.await;
+        if let Err(error) = sweep.await {
+            tracing::warn!(%error, task = "lease sweep", "task failed during drain");
         }
-        if let Some(handle) = approval_expiry {
-            let _ = handle.await;
+        if let Some(handle) = retention
+            && let Err(error) = handle.await
+        {
+            tracing::warn!(%error, task = "retention", "task failed during drain");
+        }
+        if let Some(handle) = approval_expiry
+            && let Err(error) = handle.await
+        {
+            tracing::warn!(%error, task = "approval expiry", "task failed during drain");
         }
     })
     .await;
