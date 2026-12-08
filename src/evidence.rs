@@ -7,9 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 
-use crate::audit::DataAuditEntry;
-
-pub(crate) use crate::audit::EVIDENCE_SCHEMA_VERSION as SCHEMA_VERSION;
+use crate::audit::{DataAuditEntry, EVIDENCE_SCHEMA_VERSION};
 
 const GATEWAY_EVENT_TYPE: &str = "gateway.admission";
 
@@ -70,7 +68,7 @@ impl<'a> EvidenceView<'a> {
             .get("schema_version")
             .and_then(Value::as_u64)
             .and_then(|version| u8::try_from(version).ok())
-            .unwrap_or(SCHEMA_VERSION);
+            .unwrap_or(EVIDENCE_SCHEMA_VERSION);
 
         Self {
             schema_version,
@@ -196,7 +194,7 @@ mod tests {
         let value = serde_json::to_value(EvidenceView::from_entry(&entry(), "development"))
             .expect("serialized");
 
-        assert_eq!(value["schema_version"], SCHEMA_VERSION);
+        assert_eq!(value["schema_version"], EVIDENCE_SCHEMA_VERSION);
         assert_eq!(value["event_id"], "data-audit-42");
         assert_eq!(value["request_id"], "req-1");
         assert_eq!(value["tenant_id"], "tenant-a");

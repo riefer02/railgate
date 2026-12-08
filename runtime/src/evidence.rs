@@ -8,7 +8,7 @@
 use std::sync::Mutex;
 
 use crate::{
-    contract::JobEvidence,
+    contract::{JobEvidence, events},
     domain::{ApprovalRecord, Job},
     metric_names,
 };
@@ -26,7 +26,7 @@ pub(crate) fn emit_approval_requested(
 ) {
     for item in &record.items {
         sink.emit(&JobEvidence::for_approval(
-            "runtime.job.approval_requested",
+            events::APPROVAL_REQUESTED,
             environment,
             job,
             "requested",

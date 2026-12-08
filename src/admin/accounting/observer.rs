@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Transaction, postgres::PgPoolOptions};
+use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
 use crate::{
@@ -210,20 +210,7 @@ pub(crate) fn spawn(
     gateway: PgPool,
     url: &SecretString,
 ) -> Result<tokio::task::JoinHandle<()>, sqlx::Error> {
-    let runtime = PgPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_secs(5))
-        .after_connect(|connection, _| {
-            Box::pin(async move {
-                sqlx::raw_sql(
-                    "SET default_transaction_read_only = on; SET statement_timeout = '15s'",
-                )
-                .execute(connection)
-                .await?;
-                Ok(())
-            })
-        })
-        .connect_lazy_with(url.expose().parse()?);
+    let runtime = crate::db::runtime_read_pool(url)?;
     Ok(tokio::spawn(async move {
         let started_at = loop {
             match sqlx::query_scalar("SELECT started_at FROM artifact_registration_cutover")

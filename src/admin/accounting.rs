@@ -535,7 +535,7 @@ impl AdminService {
             lock_artifact_period(&mut transaction, &period.tenant, true).await?;
         }
         let retention_secs = crate::ledger::retention_seconds(retention);
-        let invoice: Value = sqlx::query_scalar(include_str!("accounting-invoice.sql"))
+        let invoice: Value = sqlx::query_scalar(include_str!("accounting/invoice.sql"))
             .bind(&period.tenant)
             .bind(period.unit.as_str())
             .bind(&period.from)

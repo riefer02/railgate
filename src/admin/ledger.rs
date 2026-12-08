@@ -100,7 +100,7 @@ impl AdminService {
         super::audit::insert(&mut transaction, actor, "ledger.correct", &id, &detail)
             .await
             .map_err(|error| match &error {
-                sqlx::Error::Database(db) if db.is_unique_violation() => AdminError::Conflict {
+                error if crate::db::is_unique_violation(error) => AdminError::Conflict {
                     message: "the correction ID or target is already recorded".to_owned(),
                 },
                 _ => AdminError::Store(error),

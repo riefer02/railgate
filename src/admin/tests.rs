@@ -1,4 +1,5 @@
 use super::*;
+use crate::auth;
 use crate::testing::{pg_pool, unique};
 
 #[tokio::test]

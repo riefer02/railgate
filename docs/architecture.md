@@ -41,7 +41,11 @@ runtime owns jobs, workers, lease-based retries, cancellation, execution evidenc
 approval admission/decision/consumption, and durable progress checkpoints. The runtime
 exposes its job API on its own listener; the gateway can proxy it as a normal configured
 upstream route and does not interpret job state. The gateway never owns job state, does
-not mint an agent run id, and shares no database with the runtime. The
+not mint an agent run id, and shares no database with the runtime. The one sanctioned
+exception is the accounting artifact observer: it opens a single-connection, read-only
+pool (`db::runtime_read_pool`) to the runtime's `output_completion_feed` view to register
+completed output artifacts. It never writes to the runtime database. See
+`src/admin/accounting/observer.rs`. The
 target boundary in [ADR 0008](adr/0008-agent-runtime-boundary.md) has the gateway admit
 and grant, proxy the control-plane job API, and record admission evidence; the wire
 contract is [`schemas/job-api.v1.yaml`](../schemas/job-api.v1.yaml).
@@ -96,6 +100,8 @@ Tests may import anything.
  admin ──► accounts, keys, routes, audit_read  (one aggregate each)
    │            │
    │            └──► auth::store  (credentials)
+   ├──► accounting, quality, ledger  (output accounting, review, per-run ledger)
+   │            └──► observer: read-only runtime completion feed (the one cross-service read)
    └──► routing  (route compilation rules)
 ```
 
@@ -296,6 +302,8 @@ make them wrong:
 - 0011 independent Cargo workspaces per service (separate lockfiles and gates)
 - 0012 action-bound human approvals (admission, decisions, per-item decisions, revocation/expiry/outcomes, dashboard, retention, checkpoint wired)
 - 0013 job-scoped connector credentials (accepted; the production provider waits on the first write connector)
+- 0014 output quality and accounting (sampling, human review, invoices, artifact accounting)
+- 0015 release and recovery (image provenance, rollback, retention)
 
 Cross-service correlation and the evidence envelope are specified in
 [observability-evidence.md](observability-evidence.md).

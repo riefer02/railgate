@@ -1,15 +1,17 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use thiserror::Error;
 use time::OffsetDateTime;
 
 use crate::auth::{
-    self, ClientId, KeyVerifier, key,
-    store::{ApiKeyStore, StoreError, postgres::is_unique_violation},
+    KeyVerifier,
+    store::{ApiKeyStore, StoreError},
 };
 use crate::mcp::ToolPolicy;
 use crate::routing;
+
+use self::audit::ChainReport;
 
 /// The privilege vocabulary is owned by `config`, where `ADMIN_TOKENS` is
 /// parsed. Re-exported so the adapters keep one import site.
@@ -17,6 +19,7 @@ pub(crate) use crate::config::AdminScope;
 
 pub(crate) mod accounting;
 pub(crate) mod accounts;
+pub(crate) mod audit;
 pub(crate) mod audit_read;
 pub(crate) mod cli;
 pub(crate) mod http;
@@ -63,8 +66,6 @@ impl std::fmt::Debug for IssuedKey {
 }
 
 /// The credential listing is a store read model, not a second definition.
-pub(crate) use crate::auth::store::KeySummary;
-pub(crate) use crate::auth::store::NewApiKey;
 
 #[derive(Debug)]
 /// A route write. `None` means "preserve the stored value" for every optional
@@ -389,10 +390,6 @@ pub(crate) struct AdminService {
     max_request_timeout: std::time::Duration,
     token_exchange_enabled: bool,
 }
-
-mod audit;
-
-pub(crate) use audit::{ChainReport, run_outbox};
 
 impl AdminService {
     /// Walks the control-plane audit chain. Paged, and pre-chain rows are
