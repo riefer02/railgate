@@ -82,6 +82,12 @@ pub struct ConnectorConfig {
     pub timeout: Duration,
 }
 
+#[derive(Clone, Debug)]
+pub struct NoteToolConfig {
+    pub origin: String,
+    pub signing_key: SecretString,
+}
+
 impl std::fmt::Debug for ConnectorConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConnectorConfig")
@@ -122,6 +128,7 @@ pub struct Config {
     pub provenance: Option<crate::domain::job::Provenance>,
     pub environment: AppEnvironment,
     pub connector: Option<ConnectorConfig>,
+    pub note_tool: Option<NoteToolConfig>,
     pub connector_partition: Option<(String, String)>,
     pub worker_id: String,
     /// How many jobs this process executes concurrently. One is a scalability
@@ -267,7 +274,25 @@ impl Config {
 
         let provenance = provenance(&get)?;
         let connector = connector_config(&get, environment)?;
-        if environment.is_production() && connector.is_none() {
+        let note_tool = note_tool_config(&get, environment)?;
+        if note_tool.is_some() {
+            use crate::domain::note::{JOB_TYPE, SCOPE};
+
+            if !approval_types.contains(JOB_TYPE) {
+                return Err(ConfigError::Invalid(
+                    "RUNTIME_APPROVAL_TYPES for records.note.create",
+                ));
+            }
+            if !action_scopes
+                .get(JOB_TYPE)
+                .is_some_and(|scopes| scopes.as_slice() == [SCOPE])
+            {
+                return Err(ConfigError::Invalid(
+                    "RUNTIME_ACTION_SCOPES for records.note.create",
+                ));
+            }
+        }
+        if environment.is_production() && connector.is_none() && note_tool.is_none() {
             return Err(ConfigError::Missing("RUNTIME_CONNECTOR_BASE_URL"));
         }
         let connector_partition = if connector.is_some() {
@@ -426,6 +451,7 @@ impl Config {
             provenance,
             environment,
             connector,
+            note_tool,
             connector_partition,
             worker_id,
             worker_concurrency,
@@ -565,16 +591,8 @@ fn duration_ms(
     }
 }
 
-fn connector_config(
-    get: &impl Fn(&str) -> Option<String>,
-    environment: AppEnvironment,
-) -> Result<Option<ConnectorConfig>, ConfigError> {
-    let Some(raw) = get("RUNTIME_CONNECTOR_BASE_URL") else {
-        return Ok(None);
-    };
-    let raw = raw.trim();
-    let url =
-        reqwest::Url::parse(raw).map_err(|_| ConfigError::Invalid("RUNTIME_CONNECTOR_BASE_URL"))?;
+fn connector_origin(raw: &str, setting: &'static str) -> Result<reqwest::Url, ConfigError> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| ConfigError::Invalid(setting))?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -583,8 +601,45 @@ fn connector_config(
         || url.fragment().is_some()
         || !matches!(url.path(), "" | "/")
     {
-        return Err(ConfigError::Invalid("RUNTIME_CONNECTOR_BASE_URL"));
+        return Err(ConfigError::Invalid(setting));
     }
+    Ok(url)
+}
+
+fn note_tool_config(
+    get: &impl Fn(&str) -> Option<String>,
+    environment: AppEnvironment,
+) -> Result<Option<NoteToolConfig>, ConfigError> {
+    const URL: &str = "RUNTIME_NOTE_TOOL_URL";
+    const KEY: &str = "RUNTIME_NOTE_TOOL_SIGNING_KEY_PEM";
+    let base = get(URL);
+    let key = get(KEY);
+    if base.is_none() && key.is_none() {
+        return Ok(None);
+    }
+    let url = connector_origin(&base.ok_or(ConfigError::Missing(URL))?, URL)?;
+    let origin = url.origin().ascii_serialization();
+    if (environment.is_production() && url.scheme() != "https") || origin.len() > 128 {
+        return Err(ConfigError::Invalid(URL));
+    }
+    let key = key.ok_or(ConfigError::Missing(KEY))?;
+    if key.trim().is_empty() || key.len() > 16_384 {
+        return Err(ConfigError::Invalid(KEY));
+    }
+    Ok(Some(NoteToolConfig {
+        origin,
+        signing_key: SecretString::new(key),
+    }))
+}
+
+fn connector_config(
+    get: &impl Fn(&str) -> Option<String>,
+    environment: AppEnvironment,
+) -> Result<Option<ConnectorConfig>, ConfigError> {
+    let Some(raw) = get("RUNTIME_CONNECTOR_BASE_URL") else {
+        return Ok(None);
+    };
+    let url = connector_origin(&raw, "RUNTIME_CONNECTOR_BASE_URL")?;
     if environment.is_production() && url.scheme() != "https" {
         let loopback = url
             .host_str()

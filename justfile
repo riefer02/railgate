@@ -95,6 +95,11 @@ test-migrations-runtime:
 test-runtime-restore:
     bash scripts/check-runtime-restore.sh
 
+# Exercise the real note tool across a killed worker and restored runtime database.
+test-record-note-recovery:
+    cargo build --manifest-path runtime/Cargo.toml --bins --features mock-idp --locked
+    python3 scripts/check_record_note_recovery.py
+
 # Count active jobs that lack recorded admission scopes. Read-only.
 runtime-rollout-status:
     @if [ -z "${RUNTIME_DATABASE_URL:-}" ] && [ -f .env ]; then set -a; . ./.env; set +a; fi; \

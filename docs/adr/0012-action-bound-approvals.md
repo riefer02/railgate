@@ -285,8 +285,9 @@ The lifecycle is wired; the remaining slices are listed at the end:
 - **Retention:** approvals outlive the job by `RUNTIME_APPROVAL_RETENTION_DAYS`
   (default 90, `0` keeps them forever); export or archive them for a longer audit
   policy.
-- **Enabled:** the approval lifecycle and connector checkpoint are wired. A real
-  write connector still requires the deployment's scope policy and audit review.
+- **Enabled.** The approval lifecycle and connector checkpoint are wired. The
+  record-note connector uses approval consumption and a separately retained
+  target receipt. [ADR 0017](0017-record-note-tool-and-runtime-evidence.md)
 
 ## Open questions
 

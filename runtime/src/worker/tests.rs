@@ -254,6 +254,7 @@ impl ApprovalStore for UnavailableApprovalStore {
         _: u32,
         _: ApprovalEventKind,
         _: Option<String>,
+        _: Option<&crate::domain::note::NoteReceipt>,
         _: time::OffsetDateTime,
     ) -> Result<crate::domain::ApprovalEvent, ApprovalStoreError> {
         panic!("not used")
@@ -1071,6 +1072,7 @@ async fn recovery_reconciles_receipts_before_spending_another_attempt() {
                     previous.attempts,
                     receipt,
                     recorded_code.map(str::to_owned),
+                    None,
                     now,
                 )
                 .await

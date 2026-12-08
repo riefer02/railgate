@@ -813,6 +813,7 @@ mod tests {
             },
             policy_version: "test".to_owned(),
             step_id: "job".to_owned(),
+            target: None,
             expires_at: OffsetDateTime::now_utc() + time::Duration::hours(1),
         }
     }
@@ -1323,6 +1324,7 @@ mod tests {
             },
             policy_version: "test".to_owned(),
             step_id: "job".to_owned(),
+            target: None,
             expires_at: now + time::Duration::hours(1),
         };
 
@@ -1451,6 +1453,7 @@ mod tests {
             },
             policy_version: "test".to_owned(),
             step_id: "job".to_owned(),
+            target: None,
             expires_at,
         };
 
@@ -1706,6 +1709,7 @@ mod tests {
                     },
                     policy_version: "test".to_owned(),
                     step_id: "job".to_owned(),
+                    target: None,
                     expires_at: now + time::Duration::hours(1),
                 },
             )
@@ -2317,6 +2321,7 @@ mod tests {
             outcome: VerifiedOutcome::Executed,
             actor: actor.clone(),
             reason: "Verified receipt in the target".to_owned(),
+            target_receipt: None,
             now: OffsetDateTime::now_utc(),
         };
         let event = approvals

@@ -1,8 +1,8 @@
 # ADR 0013 — Job-scoped connector credentials
 
-Status: accepted · 2026-12-02 · the `CredentialProvider` seam, static development
-provider, and redaction/failure tests are implemented. The production adapter waits on
-the first IdP/write connector.
+Status: accepted · 2026-12-02. The per-job provider interface and static read provider
+are implemented. [ADR 0017](0017-record-note-tool-and-runtime-evidence.md) implements a
+specialized job-scoped credential and target grant for one write operation.
 
 ## Context
 
@@ -73,13 +73,14 @@ authentication separate from user→upstream authorization.
   connector and refuses a static token unless explicitly acknowledged.
 - Tests cover per-job provider calls, expired/revoked/unavailable credentials, and
   redaction.
+- The note connector uses a dedicated signer and PostgREST audience for the approved
+  action. Postgres at the target checks the requester's expiring record grant. This
+  does not require a persisted IdP refresh token. [ADR 0017](0017-record-note-tool-and-runtime-evidence.md)
 
 ## Consequences
 
-- The runtime needs a provider implementation, grant persistence, and tests for
-  expiry, revocation, audience mismatch, and redaction.
-- The first write connector cannot ship until the provider is wired and the IdP
-  supports the chosen exchange/refresh shape.
+- A generic IdP-backed provider still needs grant persistence and an expiry,
+  revocation, audience mismatch, and redaction test suite.
 - The reference connector and its static-token guard remain a development path, not
   the production write path.
 - This ADR does not choose a secret manager or encryption scheme; that is a deployment

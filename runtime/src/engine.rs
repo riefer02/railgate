@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::domain::{ActionIntent, Job, Progress, RiskClass};
+use crate::domain::{ActionIntent, Job, Progress, RiskClass, note::NoteReceipt};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectorError {
@@ -39,6 +39,7 @@ pub struct PlannedAction {
 #[derive(Debug)]
 pub enum ConnectorOutcome {
     Completed(String),
+    ConfirmedNote(NoteReceipt),
     /// Persist progress and resume the connector in the same claim. The
     /// checkpoint is the durable resume point if the process dies.
     Progress {
@@ -112,11 +113,30 @@ impl Connector for EchoConnector {
 
 pub struct Engine {
     connector: Arc<dyn Connector>,
+    note_tool: Option<Arc<dyn Connector>>,
 }
 
 impl Engine {
     pub fn new(connector: Arc<dyn Connector>) -> Self {
-        Self { connector }
+        Self {
+            connector,
+            note_tool: None,
+        }
+    }
+
+    pub fn with_note_tool(mut self, note_tool: Option<Arc<dyn Connector>>) -> Self {
+        self.note_tool = note_tool;
+        self
+    }
+
+    fn connector_for(&self, job: &Job) -> &dyn Connector {
+        if job.job_type == crate::domain::note::JOB_TYPE {
+            self.note_tool
+                .as_deref()
+                .unwrap_or(&UnconfiguredConnector)
+        } else {
+            self.connector.as_ref()
+        }
     }
 
     pub async fn execute(
@@ -130,16 +150,17 @@ impl Engine {
                 // context to resolve their downstream request.
                 let mut approved_job = job.clone();
                 approved_job.input = action.arguments.clone();
-                self.connector
+                self.connector_for(job)
                     .run_approved(&approved_job, action)
                     .await
             }
-            None => self.connector.run(job).await,
+            None => self.connector_for(job).run(job).await,
         }
     }
 
-    pub fn approved_replay_safe(&self) -> bool {
-        self.connector.approved_replay_safe()
+    pub fn approved_replay_safe(&self, job: &Job) -> bool {
+        self.connector_for(job)
+            .approved_replay_safe()
     }
 }
 
@@ -191,7 +212,9 @@ mod tests {
                     "report.generate:00000000-0000-0000-0000-000000000000"
                 );
             }
-            ConnectorOutcome::NeedsApproval(_) | ConnectorOutcome::Progress { .. } => {
+            ConnectorOutcome::NeedsApproval(_)
+            | ConnectorOutcome::Progress { .. }
+            | ConnectorOutcome::ConfirmedNote(_) => {
                 panic!("echo must complete")
             }
         }

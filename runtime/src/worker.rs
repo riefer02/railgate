@@ -197,7 +197,8 @@ pub async fn process_one(
 
     // Receipts and unmatched consumptions describe work from a previous
     // attempt. Reconcile them even when no further dispatch is permitted.
-    if !engine.approved_replay_safe()
+    let replay_safe = engine.approved_replay_safe(&job);
+    if !replay_safe
         && let Some(actions) = &mut pending
         && let Some((used, previous)) = actions.iter_mut().find_map(|used| {
             used.previous_unconfirmed
@@ -215,6 +216,7 @@ pub async fn process_one(
                 &job,
                 used,
                 ApprovalEventKind::OutcomeUnknown,
+                None,
                 None,
             )
             .await?;
@@ -254,7 +256,7 @@ pub async fn process_one(
     let allow_progress = pending
         .as_ref()
         .is_none_or(|actions| actions.len() == 1)
-        && (!gated || engine.approved_replay_safe());
+        && (!gated || replay_safe);
     let mut active: Option<ApprovalUse> = None;
 
     // Reassert ownership after loading the approval state.
@@ -371,10 +373,11 @@ pub async fn process_one(
         };
 
         if let Some(used) = &active
-            && !engine.approved_replay_safe()
+            && !replay_safe
             && !matches!(
                 &execution,
                 ConnectorExecution::Outcome(ConnectorOutcome::Completed(_))
+                    | ConnectorExecution::Outcome(ConnectorOutcome::ConfirmedNote(_))
                     | ConnectorExecution::Error(ConnectorError::Failed(_))
             )
         {
@@ -385,6 +388,7 @@ pub async fn process_one(
                 &job,
                 used,
                 ApprovalEventKind::OutcomeUnknown,
+                None,
                 None,
             )
             .await?;
@@ -403,6 +407,7 @@ pub async fn process_one(
                         &used,
                         ApprovalEventKind::OutcomeSucceeded,
                         None,
+                        None,
                     )
                     .await?;
                     if pending
@@ -419,6 +424,34 @@ pub async fn process_one(
                     &job,
                     &claim,
                     Transition::succeeded(outcome),
+                )
+                .await?;
+                break;
+            }
+            ConnectorExecution::Outcome(ConnectorOutcome::ConfirmedNote(receipt)) => {
+                let Some(used) = active.take() else {
+                    return Err(StoreError::Store(sqlx::Error::Protocol(
+                        "note receipt without approval".to_owned(),
+                    )));
+                };
+                record_outcome(
+                    approvals,
+                    evidence,
+                    config,
+                    &job,
+                    &used,
+                    ApprovalEventKind::OutcomeSucceeded,
+                    None,
+                    Some(&receipt),
+                )
+                .await?;
+                finish(
+                    store,
+                    evidence,
+                    config,
+                    &job,
+                    &claim,
+                    Transition::succeeded(format!("record note {} committed", receipt.note_id)),
                 )
                 .await?;
                 break;
@@ -528,6 +561,7 @@ pub async fn process_one(
                         &used,
                         ApprovalEventKind::OutcomeFailed,
                         Some("connector_failed".to_owned()),
+                        None,
                     )
                     .await?;
                 }
@@ -905,6 +939,10 @@ async fn retry_claimed(
     Ok(true)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the connector result can carry an error code or a target receipt"
+)]
 async fn record_outcome(
     approvals: &dyn ApprovalStore,
     evidence: &dyn EvidenceSink,
@@ -913,6 +951,7 @@ async fn record_outcome(
     used: &ApprovalUse,
     kind: ApprovalEventKind,
     error_code: Option<String>,
+    receipt: Option<&crate::domain::note::NoteReceipt>,
 ) -> Result<(), StoreError> {
     let mut attempt = 0;
     loop {
@@ -924,6 +963,7 @@ async fn record_outcome(
                 used.attempt,
                 kind,
                 error_code.clone(),
+                receipt,
                 time::OffsetDateTime::now_utc(),
             )
             .await
