@@ -35,10 +35,12 @@ impl KeyVerifier {
 
     /// Derives the verifier stored for a newly issued key.
     pub(crate) fn verifier_for(&self, secret: &str) -> SecretVerifier {
-        SecretVerifier(
-            self.derive_with(self.pepper.expose(), secret, VERIFIER_VERSION)
-                .expect("current verifier version is supported"),
-        )
+        SecretVerifier(match VERIFIER_VERSION {
+            1 => sha256(secret.as_bytes()),
+            // `current_version_is_pinned` keeps this arm aligned with the
+            // verifiable versions in `derive_with`; a bump updates both.
+            _ => hmac_sha256(self.pepper.expose().as_bytes(), secret.as_bytes()),
+        })
     }
 
     /// Constant-time comparison against the stored verifier.
@@ -80,8 +82,11 @@ fn sha256(message: &[u8]) -> [u8; 32] {
     Sha256::digest(message).into()
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "RFC 2104 HMAC accepts keys of any length; this crate's fallible signature cannot be exhausted otherwise"
+)]
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    // HMAC accepts keys of any length; this cannot fail.
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(message);
     mac.finalize().into_bytes().into()
@@ -108,6 +113,13 @@ mod tests {
 
     fn verifier(pepper: &str) -> KeyVerifier {
         KeyVerifier::new(SecretString::new(pepper))
+    }
+
+    #[test]
+    fn current_version_is_pinned() {
+        // `verifier_for` derives the newest version; `derive_with` verifies
+        // it. A bump must update both arms and this pin in one change.
+        assert_eq!(VERIFIER_VERSION, 2);
     }
 
     #[test]

@@ -89,7 +89,10 @@ pub(super) async fn insert(
 
 /// The chain writer, independent of how the event was produced. The outbox
 /// path supplies the occurred-at and request id recorded with the intent.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 pub(super) async fn insert_row(
     connection: &mut sqlx::PgConnection,
     occurred_at: time::OffsetDateTime,
@@ -309,7 +312,10 @@ pub(super) async fn drain_outbox(pool: &PgPool) -> Result<u64, sqlx::Error> {
 /// The material is a JSON object so field boundaries cannot be forged by
 /// embedding separators in a field; `canonical_json` makes the encoding
 /// independent of map order and of how Postgres returns jsonb.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 fn chain_hash(
     prev_hash: &str,
     occurred_at: time::OffsetDateTime,

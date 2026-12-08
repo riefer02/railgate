@@ -341,7 +341,10 @@ enum PolicyOutcome {
     Deny(Response),
 }
 
-#[allow(clippy::too_many_arguments)] // The pipeline keeps its steps explicit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 async fn apply_tool_policy(
     state: &AppState,
     request: Request,

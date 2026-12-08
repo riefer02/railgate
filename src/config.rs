@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the config module is the single place settings are read from the environment"
+)]
+
 use std::{
     collections::{HashMap, HashSet},
     fmt,

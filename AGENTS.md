@@ -35,7 +35,8 @@ Delete anything a linter, test, or type already enforces. No repo tours.
 - `src/routes/upstream.rs` is the whole request pipeline: reject malformed paths, limits,
   authenticate, resolve, authorize, proxy. Keep it readable; hidden layers are how policy
   gets skipped.
-- `unwrap`/`expect` are allowed only in bootstrap and tests.
+- `unwrap`/`expect` are denied by clippy. Tests and development fixtures opt back
+  in with a reasoned allow; shipped code returns an error.
 - All environment access lives in `src/config.rs`. A new setting needs a validation
   rule and a test in the same change.
 - Account status applies to every auth method. OAuth has no credential row, so it uses

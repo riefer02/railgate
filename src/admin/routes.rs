@@ -163,7 +163,10 @@ impl AdminService {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)] // One write shape, kept explicit.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     async fn upsert_upstream(
         &self,
         transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,

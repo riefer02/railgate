@@ -28,7 +28,10 @@ pub(crate) struct Cli {
 }
 
 #[derive(Debug, Subcommand)]
-#[allow(clippy::large_enum_variant)] // clap owns the shape; parsed once at startup.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "clap owns the shape and parses it once at startup"
+)]
 pub(crate) enum Command {
     /// Run the data plane
     Serve(ServeArgs),
@@ -274,7 +277,10 @@ pub(crate) enum UpstreamCommand {
 }
 
 #[derive(Debug, Subcommand)]
-#[allow(clippy::large_enum_variant)] // clap owns the shape; parsed once at startup.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "clap owns the shape and parses it once at startup"
+)]
 pub(crate) enum RouteCommand {
     Rm {
         id: String,

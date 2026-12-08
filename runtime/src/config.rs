@@ -1,6 +1,11 @@
 //! Runtime configuration. The same discipline as the gateway: every setting is
 //! read here, validated here, and has a test.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the config module is the single place settings are read from the environment"
+)]
+
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,

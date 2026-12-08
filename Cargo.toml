@@ -62,6 +62,18 @@ wiremock = "0.6.5"
 # property true without a reviewer having to notice a new `unsafe` block.
 unsafe_code = "forbid"
 
+[lints.clippy]
+# AGENTS.md says unwrap/expect are bootstrap- and test-only. Enforce the prose:
+# tests opt back in at the crate root, so this only fires in shipped code.
+unwrap_used = "deny"
+expect_used = "deny"
+# A disabled lint needs a reason the next reader can evaluate.
+allow_attributes_without_reason = "deny"
+# A stub must never reach a release build.
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
 [profile.release]
 # Thin LTO and one codegen unit: the binary is built once per release, so build
 # time is cheap next to the request path it produces.

@@ -3,6 +3,16 @@
 //! The binary owns composition only: configuration, database, token validator,
 //! connector, worker, and the HTTP server. Logic lives in the modules.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::disallowed_methods,
+        reason = "tests fail loudly and may read the test database URL directly"
+    )
+)]
+
 use std::{sync::Arc, time::Duration};
 
 use axum::Router;

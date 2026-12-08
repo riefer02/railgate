@@ -887,7 +887,10 @@ fn compile_upstream(
 
 /// `None` means "use the gateway default"; `Some(None)` means the row was
 /// invalid and the caller should skip it.
-#[allow(clippy::option_option)]
+#[allow(
+    clippy::option_option,
+    reason = "the double option mirrors the request's three states"
+)]
 fn compile_optional_deadline(
     row: &RouteRow,
     problems: &mut Vec<String>,

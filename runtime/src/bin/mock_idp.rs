@@ -8,6 +8,13 @@
 //! Start it with `just mock-idp` (or
 //! `cargo run --features mock-idp --bin mock-idp`).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::disallowed_methods,
+    reason = "a development fixture reads its own MOCK_IDP_* settings and its tests assert directly; production code goes through config.rs"
+)]
+
 use std::{collections::HashSet, error::Error, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{

@@ -3,6 +3,13 @@
 //! Answers every path with a small JSON body so measurements reflect the
 //! gateway, not the internet.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::disallowed_methods,
+    reason = "a local benchmark stub: the bind port is its only setting"
+)]
+
 use axum::{Json, Router};
 use serde::Serialize;
 

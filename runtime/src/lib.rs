@@ -7,6 +7,16 @@
 //! The boundary is specified in `docs/adr/0008-agent-runtime-boundary.md` and
 //! the wire contract in `schemas/job-api.v1.yaml`.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::disallowed_methods,
+        reason = "tests fail loudly and may read the test database URL directly"
+    )
+)]
+
 pub mod api;
 pub mod auth;
 pub mod config;

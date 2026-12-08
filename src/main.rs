@@ -1,3 +1,13 @@
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::disallowed_methods,
+        reason = "tests fail loudly and may read the test database URL directly"
+    )
+)]
+
 mod admin;
 mod app;
 mod audit;

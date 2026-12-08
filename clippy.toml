@@ -3,3 +3,13 @@
 # only holds tool-wide settings.
 
 msrv = "1.99"
+
+# Rule 21: settings are read in `src/config.rs`, never at a call site. The
+# config module (and its test bootstrap) opts back in with a reasoned allow.
+disallowed-methods = [
+  { path = "std::env::var", reason = "read settings through src/config.rs" },
+  { path = "std::env::var_os", reason = "read settings through src/config.rs" },
+  { path = "std::env::vars", reason = "read settings through src/config.rs" },
+  { path = "reqwest::Client::new", reason = "use the shared client factory so timeouts and pooling are consistent" },
+]
+
