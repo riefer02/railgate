@@ -1,5 +1,7 @@
 set shell := ["bash", "-uc"]
 
+DATE := ""
+
 default:
     @just --list
 
@@ -17,6 +19,10 @@ clippy:
 
 test:
     cargo test --all-targets --locked
+
+# Sign ledger checkpoints for a closed UTC day
+anchor-day $anchor_date=DATE:
+    cargo run --quiet -- admin audit anchor-day "${anchor_date#DATE=}"
 
 # Tests with Postgres enforced. Loads .env when present and refuses to run
 # without DATABASE_URL, so a green local gate covers the database paths too.

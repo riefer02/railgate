@@ -555,6 +555,11 @@ async fn expired_runs_require_a_manifest_for_the_current_head() {
     .await
     .unwrap();
 
+    let manifest = crate::admin::ledger_anchors::TestManifest::new();
+    manifest
+        .anchor(&pool, &context.run)
+        .await;
+
     assert!(
         service
             .set_ledger_retention(&actor, &key.tenant, 29)
@@ -565,9 +570,9 @@ async fn expired_runs_require_a_manifest_for_the_current_head() {
         .set_ledger_retention(&actor, &key.tenant, 60)
         .await
         .unwrap();
-    ledger::prune_runs(&pool, Duration::ZERO)
-        .await
-        .unwrap();
+    manifest
+        .prune(&pool, &key.tenant, Duration::ZERO)
+        .await;
     let refused = || {
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM ledger_retention_refusals WHERE tenant_id = $1",
@@ -581,12 +586,12 @@ async fn expired_runs_require_a_manifest_for_the_current_head() {
         .set_ledger_retention(&actor, &key.tenant, 30)
         .await
         .unwrap();
-    ledger::prune_runs(&pool, Duration::ZERO)
-        .await
-        .unwrap();
-    ledger::prune_runs(&pool, Duration::ZERO)
-        .await
-        .unwrap();
+    manifest
+        .prune(&pool, &key.tenant, Duration::ZERO)
+        .await;
+    manifest
+        .prune(&pool, &key.tenant, Duration::ZERO)
+        .await;
     assert_eq!(refused().await.unwrap(), 1);
     assert_eq!(
         ledger::verify_run(&pool, &context.run)
@@ -613,9 +618,9 @@ async fn expired_runs_require_a_manifest_for_the_current_head() {
     assert_eq!(facts["artifacts"][0]["runtime_job_id"], run);
 
     assert!(
-        ledger::prune_runs(&pool, Duration::ZERO)
+        manifest
+            .prune(&pool, &key.tenant, Duration::ZERO)
             .await
-            .unwrap()
             >= 1
     );
     assert!(matches!(

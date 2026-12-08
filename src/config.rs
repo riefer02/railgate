@@ -6,6 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    path::PathBuf,
     str::FromStr,
     time::Duration,
 };
@@ -261,6 +262,14 @@ pub struct Config {
     /// `None` disables OAuth. API keys keep working either way.
     pub oauth: Option<OAuthConfig>,
     pub data_audit: DataAuditConfig,
+    pub ledger_manifest: Option<LedgerManifestConfig>,
+    pub ledger_manifest_key: Option<SecretString>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LedgerManifestConfig {
+    pub path: PathBuf,
+    pub key: SecretString,
 }
 
 #[derive(Clone, Debug)]
@@ -846,6 +855,38 @@ impl Config {
             ),
         };
 
+        let ledger_manifest_key = source
+            .get("LEDGER_MANIFEST_KEY")
+            .map(SecretString::new);
+        if ledger_manifest_key
+            .as_ref()
+            .is_some_and(|key| {
+                let bytes = key.expose().as_bytes();
+                bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit)
+            })
+        {
+            problems.push("LEDGER_MANIFEST_KEY must be 64 hexadecimal characters".to_owned());
+        }
+        let ledger_manifest = source
+            .get("LEDGER_MANIFEST_PATH")
+            .and_then(|path| {
+                let path = PathBuf::from(path.trim());
+                if path.file_name().is_none()
+                    || path
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .contains(&0)
+                {
+                    problems.push("LEDGER_MANIFEST_PATH must name a file".to_owned());
+                }
+                if ledger_manifest_key.is_none() {
+                    problems.push("LEDGER_MANIFEST_PATH requires LEDGER_MANIFEST_KEY".to_owned());
+                }
+                ledger_manifest_key
+                    .clone()
+                    .map(|key| LedgerManifestConfig { path, key })
+            });
+
         let config = Self {
             environment,
             server,
@@ -860,6 +901,8 @@ impl Config {
             data_audit,
             mcp,
             accounting,
+            ledger_manifest,
+            ledger_manifest_key,
         };
 
         validate(&config, &mut problems);
@@ -2026,6 +2069,54 @@ mod tests {
         let config = Config::from_source(&env).expect("valid config");
 
         assert_eq!(config.routing.pool_max_idle_per_host, 8);
+    }
+
+    #[test]
+    fn ledger_manifest_requires_a_file_path_and_a_redacted_signing_key() {
+        let mut env = valid_development();
+        env.insert(
+            "LEDGER_MANIFEST_PATH".to_owned(),
+            ".local/evidence.jsonl".to_owned(),
+        );
+        assert!(
+            Config::from_source(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("requires LEDGER_MANIFEST_KEY")
+        );
+
+        env.insert("LEDGER_MANIFEST_KEY".to_owned(), "invalid-key".to_owned());
+        let error = Config::from_source(&env)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("64 hexadecimal characters"));
+        assert!(!error.contains("invalid-key"));
+
+        let key = "ab".repeat(32);
+        env.insert("LEDGER_MANIFEST_KEY".to_owned(), key.clone());
+        env.insert("LEDGER_MANIFEST_PATH".to_owned(), "/".to_owned());
+        assert!(
+            Config::from_source(&env)
+                .unwrap_err()
+                .to_string()
+                .contains("must name a file")
+        );
+
+        env.insert(
+            "LEDGER_MANIFEST_PATH".to_owned(),
+            ".local/evidence.jsonl".to_owned(),
+        );
+        let config = Config::from_source(&env).unwrap();
+        assert!(!format!("{config:?}").contains(&key));
+        assert_eq!(
+            config.ledger_manifest.unwrap().path,
+            PathBuf::from(".local/evidence.jsonl")
+        );
+
+        env.remove("LEDGER_MANIFEST_PATH");
+        let verifier = Config::from_source(&env).unwrap();
+        assert!(verifier.ledger_manifest.is_none());
+        assert!(verifier.ledger_manifest_key.is_some());
     }
 
     #[test]

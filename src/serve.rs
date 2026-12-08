@@ -119,10 +119,19 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
             config.data_audit.retention,
         ))
     });
-    let ledger_retention_task = tokio::spawn(crate::ledger::run_retention(
-        maintenance.clone(),
-        config.data_audit.retention,
-    ));
+    let ledger_retention_task = config
+        .ledger_manifest
+        .clone()
+        .map(|manifest| {
+            let (stop, shutdown) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(admin::ledger_anchors::run_retention(
+                maintenance.clone(),
+                manifest,
+                config.data_audit.retention,
+                shutdown,
+            ));
+            (stop, task)
+        });
 
     let mut revocation_task = None;
 
@@ -255,6 +264,16 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
 
     // Stop accepting control-plane writes before stopping their audit writer.
     stop_admin(admin_server, remaining(deadline)).await;
+    if let Some((stop, mut task)) = ledger_retention_task {
+        let _ = stop.send(());
+        if tokio::time::timeout(remaining(deadline), &mut task)
+            .await
+            .is_err()
+        {
+            tracing::warn!("ledger retention did not finish before shutdown");
+            task.abort();
+        }
+    }
 
     let outbox_drain = remaining(deadline).min(std::time::Duration::from_secs(10));
 
@@ -284,7 +303,6 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
     if let Some(task) = data_retention_task {
         task.abort();
     }
-    ledger_retention_task.abort();
     if let Some(task) = data_audit_task {
         // Let the audit writer drain the queue before exit. The app (and the
         // sink's last sender) is dropped when `run_server` returns. Use most of

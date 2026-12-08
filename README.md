@@ -16,16 +16,17 @@ connector call, with the captured journal and upstream evidence for each event.
 
 **At a glance:** two independently deployable Rust binaries — the gateway and the agent
 runtime, each with its own workspace and lockfile — distroless images with no shell, a
-measured +0.33 ms p50 over a direct call at 77k req/s for the gateway, and a local
+measured +0.33 ms p50 of gateway overhead on a local benchmark, and a local
 multi-service chaos stack with a fault-injecting connector upstream.
 
-Built on axum 0.8, sqlx 0.9, reqwest 0.13, and OpenTelemetry 0.33. Designed to be cloned
-and adapted — see [Using this as a template](#using-this-as-a-template).
+Built on axum 0.8, sqlx 0.9, reqwest 0.13, and OpenTelemetry 0.33. Designed to be run and
+adapted — see [Running and adapting this](#running-and-adapting-this).
 
 ## Status
 
-A reference implementation, not a hosted service. The gateway data plane and control
-plane are complete: API-key and OAuth 2.1 resource-server authentication with a
+Quality-grade working software: self-hosted, MIT licensed, and tested in this repository.
+The gateway data plane and control plane are complete: API-key and OAuth 2.1
+resource-server authentication with a
 bounded-staleness credential cache, a Postgres-backed route table with live reload, a
 streaming proxy with strict header hygiene, MCP tool policy with argument validation,
 per-call audit, per-IP, per-tenant, per-user and per-tool limits, per-upstream circuit
@@ -394,10 +395,24 @@ admission order. Workflows that depend on external execution order must enforce
 it where they dispatch the actions.
 
 Without a `sequence` block, or without either a header or a required run grant,
-no ledger row is written and no sequence policy is evaluated. Retention
-deletes whole runs so every retained chain is complete. The chain is unkeyed and lives in
-the same database; see [`docs/adr/0007-call-ledger.md`](docs/adr/0007-call-ledger.md) for
-what it does and does not detect.
+no ledger row is written and no sequence policy is evaluated. The plain ledger walk checks
+the retained rows and run state in Postgres. [ADR 0007](docs/adr/0007-call-ledger.md)
+describes the sequence and write path.
+
+#### Signed ledger anchors
+
+`just anchor-day DATE=YYYY-MM-DD` signs the current head of each run touched on a closed
+UTC day and appends it to a manifest outside Postgres. The signed row hashes let
+`admin audit verify --anchors FILE` name the first changed sequence even when a database
+writer recomputes the suffix. The verifier also distinguishes a shortened or missing run
+from a run removed by retention with a signed, confirmed tombstone.
+
+The evidence covers rows through their last signed checkpoint. Later calls acquire that
+coverage at the next checkpoint. Keep the signing key and manifest outside the database
+trust boundary. Someone with both the key and database write access can forge history.
+Keep a verified manifest tip independently to detect loss of the file's last lines.
+See the [ledger anchors runbook](docs/ledger-anchors.md) for setup, verification,
+retention, and recovery, and [ADR 0014](docs/adr/0014-ledger-anchors.md) for the trust model.
 
 ### Model and prompt provenance
 
@@ -438,7 +453,7 @@ read-only connection. Registration starts at an audited cutover so older manual
 artifacts keep their billing history. Review assignments on the admin listener
 at `/quality/review`. Ledger retention requires a durable invoice input export
 for the run being pruned. See the [accounting runbook](docs/runbook.md#register-and-review-runtime-outputs)
-and [ADR 0014](docs/adr/0014-output-quality-and-accounting.md) for setup and recovery.
+and [ADR 0016](docs/adr/0016-output-quality-and-accounting.md) for setup and recovery.
 
 ## Protection
 
@@ -462,8 +477,9 @@ and [ADR 0014](docs/adr/0014-output-quality-and-accounting.md) for setup and rec
 - **Deadlines**: connect and header waits are bounded per upstream; the whole request has
   its own deadline; request heads must arrive within `HEADER_READ_TIMEOUT_SECS`, and
   `MAX_CONNECTIONS` caps open sockets so a slowloris cannot exhaust file descriptors.
-- **Bounded growth**: audit rows are pruned on a timer (`AUDIT_RETENTION_DAYS`); the call
-  ledger is pruned as whole runs on the `DATA_AUDIT_RETENTION_DAYS` window; the rate
+- **Bounded growth**: audit rows are pruned on a timer (`AUDIT_RETENTION_DAYS`). Call
+  ledger retention uses the `DATA_AUDIT_RETENTION_DAYS` window or a tenant override and
+  requires a matching signed checkpoint and invoice input export before deletion. The rate
   limiter and credential cache sweep their shards on a timer, not on every insert.
 - **Header hygiene**: hop-by-hop headers — including those named by `Connection` — plus
   `Forwarded`/`X-Forwarded-*`, `Host`, the caller's `Authorization`, and `Cookie` are
@@ -639,7 +655,9 @@ defaults; `cargo run -- serve --check-config` prints resolved values with secret
 | `AUDIT_RETENTION_DAYS` | `90` | Control-plane audit window; `0` keeps forever |
 | `DATA_AUDIT_ENABLED` | `true` | Per-call data-plane audit |
 | `DATA_AUDIT_QUEUE_CAPACITY` / `DATA_AUDIT_BATCH_SIZE` | `1024` / `100` | Bounded queue and batch size |
-| `DATA_AUDIT_RETENTION_DAYS` | `90` | Data audit and call-ledger window; `0` keeps forever |
+| `DATA_AUDIT_RETENTION_DAYS` | `90` | Data audit and default call-ledger window; `0` disables the default |
+| `LEDGER_MANIFEST_PATH` | unset | Persistent JSONL file for checkpoint writing and retention |
+| `LEDGER_MANIFEST_KEY` | unset | Secret signing key, 32 random bytes encoded as 64 hex characters |
 | `ACCOUNTING_ATTRIBUTION_WINDOW_DAYS` | `90` | Default lookback for the attribution report; `0` scans without a lower bound |
 | `AUDIT_CLAIMS` | — | Token claims recorded in the data-plane audit, e.g. `project_id,agent_id`; max 8 |
 | `MAX_REQUEST_BODY_BYTES` | `1048576` | Inbound body limit |
@@ -727,7 +745,7 @@ Note that publishing a port rewrites the peer address, so `TRUSTED_PROXIES` must
 proxy's actual address on the network the gateway sees — the Docker bridge, an ingress pod
 CIDR, or `127.0.0.1` when the proxy runs in the same network namespace.
 
-## Using this as a template
+## Running and adapting this
 
 1. **Rename**: `Cargo.toml` package name, the `name` in `src/admin/cli.rs`, and the
    `ENTRYPOINT` path if you change the binary.
@@ -773,7 +791,7 @@ era and OpenAI has not published `2026-07-28` support. The gateway forwards
 session state; `2026-07-28` clients simply ignore them. Do not assume the pilot is
 stateless-only.
 
-**Implemented in this template**
+**Implemented in this repository**
 
 - **OAuth 2.1 resource server.** Validates JWTs from the configured issuer against
   a cached JWKS, checks `iss`/`aud`/`exp`/`nbf`, and rejects ID tokens by audience
@@ -932,6 +950,7 @@ direction.
 | `just test-db-runtime` | Runtime tests in disposable schemas in the `RUNTIME_DATABASE_URL` test database. The test role needs `CREATE` on that database |
 | `just test-migrations` | Applies, reverses, and re-applies every gateway migration in a throwaway schema |
 | `just test-migrations-runtime` | Applies, reverses, and re-applies every runtime migration in a throwaway schema |
+| `just anchor-day DATE=YYYY-MM-DD` | Sign checkpoints for runs touched on a closed UTC day |
 | `just mock-idp` | Development-only IdP: discovery, JWKS, user tokens, and RFC 8693 exchange (no scope ceiling or audience grant; never deploy) |
 | `just evidence-demo` | Joins the gateway/runtime example from `schemas/evidence-event.v1.example.jsonl` |
 | `just deny` | Licenses, advisories, duplicates, wildcards |
