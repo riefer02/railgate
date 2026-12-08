@@ -17,9 +17,11 @@ pub use approval::{
 use std::time::Duration;
 
 use async_trait::async_trait;
+use sqlx::{Row as _, postgres::PgRow, types::Json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::domain::{Job, JobState, Transition};
+use crate::domain::{Actor, Job, JobError, JobState, Progress, Transition};
 
 pub(crate) const RETENTION_BATCH: u64 = 100;
 
@@ -153,4 +155,66 @@ pub trait JobStore: Send + Sync {
 
     /// A cheap liveness check for `/ready`.
     async fn ping(&self) -> Result<(), StoreError>;
+}
+pub(crate) const COLUMNS: &str = "id, tenant_id, job_type, state, customer_id, subject, actor, \
+     parent_request_id, parent_trace_id, parent_span_id, parent_trace_flags, input, \
+     outcome, error_code, error_message, progress, created_at, updated_at, attempts, \
+     lease_id, checkpoint, admitted_scopes, provenance";
+
+pub(crate) fn row_to_job(row: &PgRow) -> Result<Job, sqlx::Error> {
+    let state: String = row.try_get("state")?;
+    let state = JobState::parse(&state)
+        .ok_or_else(|| sqlx::Error::Protocol(format!("unknown job state `{state}`")))?;
+
+    let actor = row
+        .try_get::<Option<Json<serde_json::Value>>, _>("actor")?
+        .map(|Json(value)| serde_json::from_value::<Actor>(value))
+        .transpose()
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+
+    let input = row
+        .try_get::<Json<serde_json::Value>, _>("input")?
+        .0;
+    let progress = row
+        .try_get::<Json<serde_json::Value>, _>("progress")?
+        .0;
+    let progress = serde_json::from_value::<Progress>(progress)
+        .map_err(|error| sqlx::Error::Protocol(format!("invalid job progress: {error}")))?;
+
+    let error_code: Option<String> = row.try_get("error_code")?;
+    let error_message: Option<String> = row.try_get("error_message")?;
+
+    Ok(Job {
+        id: row.try_get("id")?,
+        job_type: row.try_get("job_type")?,
+        state,
+        tenant_id: row.try_get("tenant_id")?,
+        customer_id: row.try_get("customer_id")?,
+        subject: row.try_get("subject")?,
+        admitted_scopes: row.try_get("admitted_scopes")?,
+        provenance: row
+            .try_get::<Option<Json<_>>, _>("provenance")?
+            .map(|Json(value)| value),
+        actor,
+        parent_request_id: row.try_get("parent_request_id")?,
+        parent_trace_id: row.try_get("parent_trace_id")?,
+        parent_span_id: row.try_get("parent_span_id")?,
+        parent_trace_flags: row
+            .try_get::<Option<i16>, _>("parent_trace_flags")?
+            .and_then(|flags| u8::try_from(flags).ok()),
+        created_at: row.try_get::<OffsetDateTime, _>("created_at")?,
+        updated_at: row.try_get::<OffsetDateTime, _>("updated_at")?,
+        progress,
+        outcome: row.try_get("outcome")?,
+        error: match (error_code, error_message) {
+            (Some(code), Some(message)) => Some(JobError { code, message }),
+            _ => None,
+        },
+        input,
+        attempts: u32::try_from(row.try_get::<i32, _>("attempts")?).unwrap_or(0),
+        lease_id: row.try_get::<i64, _>("lease_id")?,
+        checkpoint: row
+            .try_get::<Option<Json<serde_json::Value>>, _>("checkpoint")?
+            .map(|Json(value)| value),
+    })
 }

@@ -4,12 +4,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use std::{
-    collections::BTreeMap,
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::BTreeMap, net::IpAddr, sync::Arc, time::Instant};
 
 use crate::{
     audit::{AuditDraft, PROVENANCE_HEADERS, is_provenance_id},
@@ -696,7 +691,7 @@ async fn apply_tool_policy(
             // The whole batch is rejected, so every request id in it needs a
             // response. Otherwise a client waits forever for the calls that
             // were never executed.
-            let body = batch_rejection_body(
+            let body = mcp::batch_rejection_body(
                 &bytes,
                 id.as_ref(),
                 &message,
@@ -731,7 +726,7 @@ async fn apply_tool_policy(
                 id: None,
             }
             .message();
-            let body = batch_rejection_body(
+            let body = mcp::batch_rejection_body(
                 &bytes,
                 id.as_ref(),
                 &message,
@@ -866,64 +861,14 @@ fn is_notification_only(body: &[u8]) -> bool {
     mcp::request_ids(body).is_some_and(|ids| ids.is_empty())
 }
 
-/// A batch-wide rejection must answer every request id, not only the call that
-/// triggered it. Returns `None` for a single request or an unparseable body,
-/// where the caller already has the right single-error body.
-fn batch_rejection_body(
-    body: &[u8],
-    rejected_id: Option<&serde_json::Value>,
-    rejected_message: &str,
-    other_message: &str,
-    code: i64,
-) -> Option<Vec<u8>> {
-    let is_batch = body
-        .iter()
-        .find(|byte| !byte.is_ascii_whitespace())
-        .is_some_and(|byte| *byte == b'[');
-    let ids = mcp::request_ids(body)?;
-
-    if !is_batch || ids.is_empty() {
-        return None;
-    }
-
-    let responses: Vec<serde_json::Value> = ids
-        .into_iter()
-        .map(|id| {
-            let message = if Some(&id) == rejected_id {
-                rejected_message
-            } else {
-                other_message
-            };
-
-            mcp::rpc_error_value(code, Some(id), message)
-        })
-        .collect();
-
-    serde_json::to_vec(&serde_json::Value::Array(responses)).ok()
-}
-
 /// A denial response for one call or a whole batch. HTTP 200 is deliberate:
 /// MCP clients treat a non-2xx response as a transport failure, not a tool
 /// error they can render.
 fn denial_response(batch: bool, denials: Vec<serde_json::Value>) -> Response {
-    let body = if batch || denials.len() > 1 {
-        serde_json::Value::Array(denials)
-    } else {
-        denials
-            .into_iter()
-            .next()
-            .unwrap_or(serde_json::Value::Null)
-    };
-
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/json")],
-        Body::from(serde_json::to_vec(&body).unwrap_or_else(|_| {
-            // Serialising a `Value` cannot fail in practice. If it ever does,
-            // send a valid JSON-RPC error instead of an empty 200 body.
-            br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}"#
-                .to_vec()
-        })),
+        Body::from(mcp::denial_array_body(batch, &denials)),
     )
         .into_response()
 }
@@ -1171,17 +1116,9 @@ fn header_value<T: ToString>(value: &T) -> HeaderValue {
 /// The caller as best we can know it: the peer, or a forwarded address when
 /// the peer is a trusted proxy. Never a header from an untrusted peer.
 fn client_ip(trusted: &TrustedProxies, request: &Request) -> IpAddr {
-    let peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<SocketAddr>>()
-        .map(|connect| connect.0.ip());
-
-    match peer {
-        Some(peer) => trusted.client_ip(peer, request.headers()),
-        // No connect info (tests, unix sockets): a reserved address keeps the
-        // bucket isolated instead of merging everyone into one.
-        None => IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-    }
+    trusted
+        .client_ip_of(request)
+        .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
 }
 
 #[cfg(test)]
