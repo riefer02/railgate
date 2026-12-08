@@ -549,13 +549,13 @@ databases and inject their credentials separately from the shell commands.
 
 ```bash
 umask 077
-PGSERVICE=gateway-source pg_dump --format=custom --file="$BACKUP_DIR/gateway.dump"
-PGSERVICE=runtime-source pg_dump --format=custom --file="$BACKUP_DIR/runtime.dump"
-PGSERVICE=gateway-drill pg_restore --exit-on-error --single-transaction \
+pg_dump --dbname=service=gateway-source --format=custom --file="$BACKUP_DIR/gateway.dump"
+pg_dump --dbname=service=runtime-source --format=custom --file="$BACKUP_DIR/runtime.dump"
+pg_restore --dbname=service=gateway-drill --exit-on-error --single-transaction \
   --no-owner --no-privileges "$BACKUP_DIR/gateway.dump"
-PGSERVICE=runtime-drill pg_restore --exit-on-error --single-transaction \
+pg_restore --dbname=service=runtime-drill --exit-on-error --single-transaction \
   --no-owner --no-privileges "$BACKUP_DIR/runtime.dump"
-PGSERVICE=runtime-drill psql -X -v ON_ERROR_STOP=1 \
+psql --dbname=service=runtime-drill -X -v ON_ERROR_STOP=1 \
   -f scripts/rebase-runtime-approval-feed.sql
 ```
 
