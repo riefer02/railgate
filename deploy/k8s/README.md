@@ -4,11 +4,14 @@ Apply order: `configmap.yaml`, `secret.yaml` (from `secret.example.yaml`),
 `deployment.yaml`, `service.yaml`, `scaling.yaml`, `networkpolicy.yaml`. The runtime
 has the same set in `runtime.yaml` and `runtime-scaling.yaml`.
 
-Before applying, replace the placeholders that make the sample fail closed:
+The manifests pin a published image pair from the same verified `main` build.
+The pair runs on Linux amd64 nodes. Promote both digests together from the
+release workflow summary and use that pair for the migration jobs and canary.
+[Default image build](https://github.com/riefer02/railgate/actions/runs/48160008186) ·
+[Release and migration procedure](../../docs/runbook.md#publish-and-promote-a-release)
 
-- **Images.** Set the paired digest references from the release workflow.
-  Run the [migration and canary steps](../../docs/runbook.md#publish-and-promote-a-release)
-  with the same pair.
+Configure the following for your cluster before applying the manifests:
+
 - **Secrets.** `secret.example.yaml` is a shape, not a value. Set
   `DATABASE_URL`, `AUTH_PEPPER`, `ADMIN_TOKENS`, `METRICS_TOKEN`, and the runtime
   `RUNTIME_DATABASE_URL` from your secret manager. Use `sslmode=verify-full`.
@@ -40,5 +43,6 @@ Before applying, replace the placeholders that make the sample fail closed:
   `RUNTIME_CONNECTOR_CUSTOMER` when enabling it in production. Scope the origin
   and its read credential to that partition.
 
-The manifests are a production-shaped baseline, not a turnkey deployment. Run
-`just check-all` and the migration checks before applying.
+Apply database migrations with schema-owner credentials before starting the
+serving deployments. For a first local run with bundled Postgres and an IdP,
+use the [Compose quick start](../../README.md#quick-start).

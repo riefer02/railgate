@@ -534,6 +534,60 @@ recovery point. Measure time until the configured-target canary passes and
 the newest transaction recovered on each database. Compare those results with
 the deployment's chosen recovery targets before enabling write connectors.
 
+### Rehearse ledger retention against a backup
+
+Use a recent backup from the deployment in an isolated database pair. Keep the
+independent ledger manifest, its pinned tip, and the runtime evidence archive
+with the recovery record. To capture a logical backup pair for the drill, pause
+submissions and drain writers first if the expected result needs matching
+cross-service history. Use Postgres service entries for the source and empty drill
+databases and inject their credentials separately from the shell commands.
+
+```bash
+umask 077
+PGSERVICE=gateway-source pg_dump --format=custom --file="$BACKUP_DIR/gateway.dump"
+PGSERVICE=runtime-source pg_dump --format=custom --file="$BACKUP_DIR/runtime.dump"
+PGSERVICE=gateway-drill pg_restore --exit-on-error --single-transaction \
+  --no-owner --no-privileges "$BACKUP_DIR/gateway.dump"
+PGSERVICE=runtime-drill pg_restore --exit-on-error --single-transaction \
+  --no-owner --no-privileges "$BACKUP_DIR/runtime.dump"
+PGSERVICE=runtime-drill psql -X -v ON_ERROR_STOP=1 \
+  -f scripts/rebase-runtime-approval-feed.sql
+```
+
+The restore commands target empty databases that the operator has already
+created. Use the drill database URLs for the CLI and evidence tools. With the
+manifest key and independent tip available, check the restored gateway.
+
+```bash
+DATABASE_URL="$DRILL_GATEWAY_DATABASE_URL" api-gateway admin audit verify \
+  --anchors "$DRILL_MANIFEST" --manifest-tip "$SAVED_MANIFEST_TIP"
+```
+
+At a matching recovery point, the restored runs report `ok` and already
+retained tombstones report `pruned`. Account for any later manifest entries
+before running retention. Configure a writable copy of the manifest for the
+isolated drill. Select an expired run whose last call has been anchored and
+export invoice inputs for its current head before pruning.
+
+```bash
+export DATABASE_URL="$DRILL_GATEWAY_DATABASE_URL"
+export LEDGER_MANIFEST_PATH="$DRILL_MANIFEST"
+api-gateway admin accounting export-inputs \
+  --tenant "$TENANT" --principal "$PRINCIPAL" --run "$RUN_ID"
+api-gateway admin audit prune-ledger --tenant "$TENANT"
+api-gateway admin audit verify --anchors "$DRILL_MANIFEST" \
+  --tenant "$TENANT" --principal "$PRINCIPAL" --run "$RUN_ID"
+```
+
+The selected run must report `pruned` against the updated drill manifest.
+Restore the original backup into another empty gateway database and verify it
+against the original pinned manifest. The same run must report `ok` at its
+original signed head. Keep the target receipt with the independent runtime
+archive so a restored job's uncertain action can be reconciled. Record elapsed
+recovery time and the most recent recovered transaction for each database.
+[Ledger prune commands](ledger-anchors.md#prune-a-run)
+
 To replay retained job lifecycle events without using stdout, grant a private
 export role `SELECT` on `job_lifecycle_evidence` and run:
 

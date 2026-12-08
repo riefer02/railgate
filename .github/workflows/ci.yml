@@ -114,10 +114,19 @@ jobs:
         run: |
           python - <<'PY'
           from pathlib import Path
+          import re
           import yaml
           for path in sorted(Path("deploy/k8s").glob("*.yaml")):
               list(yaml.safe_load_all(path.read_text()))
               print(f"{path}: ok")
+          for filename, service in (("deployment.yaml", "gateway"), ("runtime.yaml", "runtime")):
+              path = Path("deploy/k8s") / filename
+              deployments = [document for document in yaml.safe_load_all(path.read_text())
+                             if document and document.get("kind") == "Deployment"]
+              assert len(deployments) == 1, f"{path}: expected one Deployment"
+              containers = deployments[0]["spec"]["template"]["spec"]["containers"]
+              image = next(container["image"] for container in containers if container["name"] == service)
+              assert re.fullmatch(rf"ghcr\.io/riefer02/railgate/api-{service}@sha256:[0-9a-f]{{64}}", image), image
           PY
       - name: Validate Compose files
         run: |
