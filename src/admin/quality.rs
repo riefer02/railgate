@@ -1,6 +1,5 @@
 use std::io::Read as _;
 
-use clap::{Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use super::{Actor, AdminError, AdminService, audit};
@@ -10,7 +9,7 @@ pub(super) mod output;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Debug, ValueEnum, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Verdict {
     Pass,
@@ -28,53 +27,34 @@ impl Verdict {
     }
 }
 
-#[derive(Debug, Subcommand)]
-pub(crate) enum QualityCommand {
+#[derive(Debug)]
+pub(crate) enum QualityRequest {
     /// Score yesterday or a specified closed day. Read transient observations from stdin.
-    Score {
-        #[arg(long)]
-        tenant: String,
-        #[arg(long)]
-        day: Option<String>,
-    },
+    Score { tenant: String, day: Option<String> },
     /// List outstanding assignments for one day.
-    Queue {
-        #[arg(long)]
-        tenant: String,
-        #[arg(long)]
-        day: String,
-    },
+    Queue { tenant: String, day: String },
     /// Record a verdict on an assigned artifact.
     Review {
-        #[arg(long)]
         tenant: String,
-        #[arg(long)]
         day: String,
-        #[arg(long)]
         artifact: uuid::Uuid,
-        #[arg(long)]
         verdict: Verdict,
-        #[arg(long)]
         reason: String,
-        #[arg(long)]
         reviewer: String,
     },
     /// Read the previous ninety closed UTC days.
-    Trend {
-        #[arg(long)]
-        tenant: String,
-    },
+    Trend { tenant: String },
 }
 
 impl AdminService {
     pub(crate) async fn run_quality(
         &self,
         actor: &Actor,
-        command: QualityCommand,
+        command: QualityRequest,
     ) -> Result<Value, AdminError> {
         let output: Value =
             match command {
-                QualityCommand::Score { tenant, day } => {
+                QualityRequest::Score { tenant, day } => {
                     const MAX_BYTES: u64 = 8 * 1024 * 1024;
                     let mut input = Vec::new();
                     std::io::stdin()
@@ -132,13 +112,13 @@ impl AdminService {
                         .map_err(AdminError::Store)?;
                     json!({"scored_day": day})
                 }
-                QualityCommand::Queue { tenant, day } => {
+                QualityRequest::Queue { tenant, day } => {
                     // The CLI prints one window; the HTTP API accepts
                     // `limit`/`offset` for the rest.
                     self.quality_queue(&tenant, &day, 1_000, 0)
                         .await?
                 }
-                QualityCommand::Review {
+                QualityRequest::Review {
                     tenant,
                     day,
                     artifact,
@@ -159,7 +139,7 @@ impl AdminService {
                     )
                     .await?
                 }
-                QualityCommand::Trend { tenant } => sqlx::query_scalar(
+                QualityRequest::Trend { tenant } => sqlx::query_scalar(
                     "SELECT coalesce(jsonb_agg(to_jsonb(d) ORDER BY day), '[]'::jsonb)
                  FROM quality_daily_trend d
                  WHERE tenant_id = $1 AND day >= (now() AT TIME ZONE 'UTC')::date - 90",

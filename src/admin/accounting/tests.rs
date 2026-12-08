@@ -4,6 +4,43 @@ use crate::{
     mcp::SequencePolicy,
 };
 
+#[test]
+fn attribution_bounds_default_to_the_configured_window() {
+    let (from, to) = attribution_bounds(None, None, 90).expect("default window");
+    let from = from.expect("lower bound");
+    let to = to.expect("upper bound");
+    assert_eq!(to - from, time::Duration::days(90));
+
+    let (from, to) = attribution_bounds(None, None, 0).expect("unbounded");
+    assert!(from.is_none());
+    assert!(to.is_some(), "the upper bound is still now");
+}
+
+#[test]
+fn attribution_bounds_require_a_forward_pair() {
+    assert!(
+        attribution_bounds(Some("2026-01-01T00:00:00Z"), None, 90).is_err(),
+        "a lone lower bound is ambiguous"
+    );
+    assert!(
+        attribution_bounds(
+            Some("2026-02-01T00:00:00Z"),
+            Some("2026-01-01T00:00:00Z"),
+            90
+        )
+        .is_err(),
+        "the window must move forward"
+    );
+
+    let (from, to) = attribution_bounds(
+        Some("2026-01-01T00:00:00Z"),
+        Some("2026-02-01T00:00:00Z"),
+        90,
+    )
+    .expect("explicit pair");
+    assert!(from.is_some() && to.is_some());
+}
+
 pub(super) async fn fixture() -> Option<(sqlx::PgPool, AdminService, Actor, BatchKey)> {
     let pool = crate::testing::pg_pool().await?;
     let service = AdminService::new(
@@ -112,6 +149,7 @@ async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_reten
         Duration::from_secs(5),
         Arc::new(crate::net::TrustedProxies::default()),
         0,
+        90,
     );
     let uri = format!("/v1/accounting/attribution?tenant={}", key.tenant);
     let get = |uri: String| {

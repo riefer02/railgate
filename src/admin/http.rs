@@ -25,6 +25,7 @@ struct AdminState {
     timeout: std::time::Duration,
     trusted_proxies: Arc<TrustedProxies>,
     rate_limit: Option<Arc<RateLimiter>>,
+    attribution_window_days: u32,
 }
 
 /// HTTP adapter over [`AdminService`]. Separate listener, bearer token, and
@@ -35,6 +36,7 @@ pub(crate) fn router(
     timeout: std::time::Duration,
     trusted_proxies: Arc<TrustedProxies>,
     rate_limit_per_minute: u32,
+    attribution_window_days: u32,
 ) -> Router {
     let state = AdminState {
         service,
@@ -43,6 +45,7 @@ pub(crate) fn router(
         trusted_proxies,
         rate_limit: (rate_limit_per_minute > 0)
             .then(|| Arc::new(RateLimiter::new(rate_limit_per_minute))),
+        attribution_window_days,
     };
 
     let protected = Router::new()
@@ -916,9 +919,7 @@ async fn delete_route(
 impl From<AdminError> for AppError {
     fn from(error: AdminError) -> Self {
         match error {
-            AdminError::Conflict { message } => AppError::Conflict {
-                message: message.into(),
-            },
+            AdminError::Conflict { message } => AppError::conflict(message),
             AdminError::NotFound { entity, id } => AppError::NotFound {
                 message: format!("{entity} `{id}` not found").into(),
             },
@@ -982,6 +983,7 @@ mod tests {
             std::time::Duration::from_secs(5),
             Arc::new(TrustedProxies::default()),
             rate_limit,
+            90,
         )
     }
 
@@ -1464,6 +1466,8 @@ async fn correct_ledger(
 struct AttributionQuery {
     tenant: String,
     artifact: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
     limit: Option<u32>,
     cursor: Option<String>,
 }
@@ -1481,9 +1485,14 @@ async fn attribution(
         .transpose()
         .map_err(|_| AppError::bad_request("invalid artifact ID"))?;
     let page = PageRequest::new(query.limit, query.cursor)?;
+    let (from, to) = super::accounting::attribution_bounds(
+        query.from.as_deref(),
+        query.to.as_deref(),
+        state.attribution_window_days,
+    )?;
     let groups = state
         .service
-        .attribution(&query.tenant, artifact, page)
+        .attribution(&query.tenant, artifact, from, to, page)
         .await?;
     Ok(Json(ListResponse::from_page(
         groups,
@@ -1549,6 +1558,7 @@ mod scope_tests {
             std::time::Duration::from_secs(5),
             Arc::new(TrustedProxies::default()),
             0,
+            90,
         )
     }
 
@@ -1586,7 +1596,7 @@ mod scope_tests {
 
     #[tokio::test]
     async fn quality_screen_clears_twenty_assignments_through_the_cli_verdict_path() {
-        use crate::admin::quality::{QualityCommand, Verdict};
+        use crate::admin::quality::{QualityRequest, Verdict};
         use axum::body::to_bytes;
 
         let Some(pool) = crate::testing::pg_pool().await else {
@@ -1704,7 +1714,7 @@ mod scope_tests {
         service
             .run_quality(
                 &Actor::local("reviewer"),
-                QualityCommand::Review {
+                QualityRequest::Review {
                     tenant: tenant.clone(),
                     day: day.clone(),
                     artifact: cli,
