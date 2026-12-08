@@ -78,7 +78,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: runtime
-          image: ghcr.io/riefer02/railgate/api-runtime@sha256:d32a475fb2ca22da5e3f9852e3876fae1a94ac49f4cf9e8e2d7ff7263ae7c9d8
+          image: ghcr.io/riefer02/railgate/api-runtime@sha256:4d5a82e73de07223253aa09d1b757fb61ae1eeb08d950d3d049033191910b3ea
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

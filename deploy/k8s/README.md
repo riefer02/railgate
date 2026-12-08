@@ -7,7 +7,7 @@ has the same set in `runtime.yaml` and `runtime-scaling.yaml`.
 The manifests pin a published image pair from the same verified `main` build.
 The pair runs on Linux amd64 nodes. Promote both digests together from the
 release workflow summary and use that pair for the migration jobs and canary.
-[Default image build](https://github.com/riefer02/railgate/actions/runs/48160008186) ·
+[Default image build](https://github.com/riefer02/railgate/actions/runs/48173374262) ·
 [Release and migration procedure](../../docs/runbook.md#publish-and-promote-a-release)
 
 Configure the following for your cluster before applying the manifests:
