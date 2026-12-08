@@ -156,6 +156,8 @@ async fn quality_review_script() -> impl IntoResponse {
 struct QualityQueueQuery {
     tenant: String,
     day: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
 }
 
 async fn quality_queue(
@@ -173,9 +175,19 @@ async fn quality_queue(
         return Err(AppError::bad_request("tenant must be at most 128 bytes"));
     }
 
+    let limit = query.limit.unwrap_or(100);
+    if !(1..=1_000).contains(&limit) {
+        return Err(AppError::bad_request("limit must be between 1 and 1000"));
+    }
+
+    let offset = query.offset.unwrap_or(0);
+    if offset > 100_000 {
+        return Err(AppError::bad_request("offset must be at most 100000"));
+    }
+
     let queue = state
         .service
-        .quality_queue(&query.tenant, &query.day)
+        .quality_queue(&query.tenant, &query.day, limit, offset)
         .await?;
     Ok(([("cache-control", "no-store")], Json(queue)))
 }
@@ -1169,6 +1181,9 @@ mod tests {
         for uri in [
             "/v1/quality/queue?tenant=&day=2026-12-08".to_owned(),
             oversized,
+            "/v1/quality/queue?tenant=acme&day=2026-12-08&limit=0".to_owned(),
+            "/v1/quality/queue?tenant=acme&day=2026-12-08&limit=1001".to_owned(),
+            "/v1/quality/queue?tenant=acme&day=2026-12-08&offset=100001".to_owned(),
         ] {
             let response = router_with_token("secret")
                 .oneshot(

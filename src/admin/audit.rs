@@ -167,6 +167,11 @@ pub(super) async fn insert_row(
 /// row stays in the table with `last_error` for inspection.
 const MAX_OUTBOX_ATTEMPTS: i32 = 5;
 
+/// One drain call stops after this many rows so a backlog cannot make an
+/// unrelated CLI command or shutdown block indefinitely. The next call
+/// continues from the front.
+const MAX_OUTBOX_DRAIN_PER_CALL: u64 = 1_000;
+
 /// Drains the durable outbox into the hash chain. Runs until the process
 /// exits; a failed row is retried with a bound, and a dead row no longer
 /// blocks the rows behind it.
@@ -302,6 +307,10 @@ pub(super) async fn drain_outbox(pool: &PgPool) -> Result<u64, sqlx::Error> {
 
         transaction.commit().await?;
         drained += 1;
+
+        if drained >= MAX_OUTBOX_DRAIN_PER_CALL {
+            break;
+        }
     }
 
     Ok(drained)

@@ -1,6 +1,10 @@
 use super::*;
 use crate::audit::DataAuditEntry;
 
+/// Rows deleted per statement. Each batch releases and re-acquires the chain
+/// lock, so a large retention pass does not monopolise it.
+const AUDIT_PRUNE_BATCH: i64 = 10_000;
+
 /// Deletes audit rows older than the retention window. Called at boot and
 /// on a timer; a zero window means "keep everything".
 pub(crate) async fn prune_audit(
@@ -22,34 +26,54 @@ pub(crate) async fn prune_audit(
     // Prune under the chain lock and only as a prefix. Deleting by
     // `occurred_at` alone can remove a middle row if the clock moved, and a
     // hole in the chain is indistinguishable from tampering to `verify`.
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(AdminError::Store)?;
+    // Batches release the advisory lock between statements: an unbounded
+    // DELETE held it for the whole range and blocked every audit write.
+    let mut removed = 0_u64;
 
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(audit::AUDIT_CHAIN_LOCK)
+    loop {
+        let mut transaction = pool
+            .begin()
+            .await
+            .map_err(AdminError::Store)?;
+
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(audit::AUDIT_CHAIN_LOCK)
+            .execute(&mut *transaction)
+            .await
+            .map_err(AdminError::Store)?;
+
+        let result = sqlx::query(
+            "DELETE FROM audit_events
+             WHERE id IN (
+                 SELECT id FROM audit_events
+                 WHERE id <= (
+                     SELECT COALESCE(MAX(id), 0) FROM audit_events WHERE occurred_at < $1
+                 )
+                   AND occurred_at < $1
+                 ORDER BY id
+                 LIMIT $2
+             )",
+        )
+        .bind(cutoff)
+        .bind(AUDIT_PRUNE_BATCH)
         .execute(&mut *transaction)
         .await
         .map_err(AdminError::Store)?;
 
-    let result = sqlx::query(
-        "DELETE FROM audit_events
-             WHERE id <= (
-                 SELECT COALESCE(MAX(id), 0) FROM audit_events WHERE occurred_at < $1
-             )",
-    )
-    .bind(cutoff)
-    .execute(&mut *transaction)
-    .await
-    .map_err(AdminError::Store)?;
+        let deleted = result.rows_affected();
+        removed += deleted;
 
-    transaction
-        .commit()
-        .await
-        .map_err(AdminError::Store)?;
+        transaction
+            .commit()
+            .await
+            .map_err(AdminError::Store)?;
 
-    Ok(result.rows_affected())
+        if deleted < AUDIT_PRUNE_BATCH as u64 {
+            break;
+        }
+    }
+
+    Ok(removed)
 }
 
 impl AdminService {

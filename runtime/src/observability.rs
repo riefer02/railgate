@@ -52,6 +52,7 @@ pub fn init(
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
         .with_endpoint(endpoint)
+        .with_timeout(std::time::Duration::from_secs(5))
         .build()?;
 
     let provider = SdkTracerProvider::builder()
