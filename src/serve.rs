@@ -78,7 +78,7 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 if let Err(error) = oauth.refresh_if_stale().await {
-                    tracing::debug!(?error, "JWKS refresh failed");
+                    tracing::warn!(?error, "background JWKS refresh failed; will retry");
                 }
             }
         }))
@@ -417,6 +417,8 @@ fn spawn_audit_pruning(config: &Config, pool: sqlx::PgPool) -> tokio::task::Join
 
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(6 * 60 * 60));
+        // A long database stall must not queue a burst of prunes.
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             ticker.tick().await;

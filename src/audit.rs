@@ -539,7 +539,14 @@ async fn salvage_batch(pool: &PgPool, rejected: &[DataAuditEvent]) -> usize {
                 let (left, right) = batch.split_at(batch.len() / 2);
                 pending.extend([right, left]);
             }
-            Err(_) => dropped += batch.len(),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    rows = batch.len(),
+                    "salvage insert failed; counting the batch as dropped"
+                );
+                dropped += batch.len();
+            }
         }
     }
     // Leave capacity for subsequent batches even if most of this one is bad.

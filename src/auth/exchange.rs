@@ -192,7 +192,7 @@ impl TokenExchange {
             .form(&form)
             .send()
             .await
-            .map_err(|_| ExchangeError::Unavailable)?;
+            .map_err(|error| exchange_transport_failure(&error))?;
 
         let status = response.status();
 
@@ -204,6 +204,7 @@ impl TokenExchange {
                     || status == reqwest::StatusCode::TOO_MANY_REQUESTS
                     || status == reqwest::StatusCode::REQUEST_TIMEOUT
                 {
+                    tracing::warn!(%status, "token exchange issuer is unavailable");
                     ExchangeError::Unavailable
                 } else {
                     ExchangeError::Denied
@@ -215,15 +216,17 @@ impl TokenExchange {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| ExchangeError::Unavailable)?
+            .map_err(|error| exchange_transport_failure(&error))?
         {
             if chunk.len() > MAX_ISSUER_RESPONSE - bytes.len() {
                 return Err(ExchangeError::Unavailable);
             }
             bytes.extend_from_slice(&chunk);
         }
-        let body: ExchangeResponse =
-            serde_json::from_slice(&bytes).map_err(|_| ExchangeError::Unavailable)?;
+        let body: ExchangeResponse = serde_json::from_slice(&bytes).map_err(|error| {
+            tracing::warn!(%error, "token exchange response is not the expected JSON");
+            ExchangeError::Unavailable
+        })?;
 
         if let Some(issued) = &body.issued_token_type
             && issued != "urn:ietf:params:oauth:token-type:access_token"
@@ -309,6 +312,20 @@ struct ExchangeResponse {
     issued_token_type: Option<String>,
     #[serde(default)]
     expires_in: Option<u64>,
+}
+
+/// Classifies a reqwest failure without formatting it: `Display` embeds the
+/// request URL and its query string, which must never reach the log.
+fn exchange_transport_failure(error: &reqwest::Error) -> ExchangeError {
+    let kind = if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        "connect"
+    } else {
+        "request"
+    };
+    tracing::warn!(kind, "token exchange request to the issuer failed");
+    ExchangeError::Unavailable
 }
 
 #[cfg(test)]

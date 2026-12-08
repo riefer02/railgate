@@ -458,18 +458,21 @@ impl ApiKeyStore for CachedApiKeyStore {
 /// Postgres channel, so no replica serves a revoked key past the write.
 pub(crate) async fn listen_for_revocations(pool: sqlx::PgPool, store: Arc<CachedApiKeyStore>) {
     loop {
-        let Ok(mut listener) = sqlx::postgres::PgListener::connect_with(&pool).await else {
-            tracing::warn!("could not connect the revocation listener; retrying");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
+        let listener = sqlx::postgres::PgListener::connect_with(&pool).await;
+        let mut listener = match listener {
+            Ok(listener) => listener,
+            Err(error) => {
+                tracing::warn!(%error, "could not connect the revocation listener; retrying");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
         };
 
-        if listener
+        if let Err(error) = listener
             .listen(REVOCATION_CHANNEL)
             .await
-            .is_err()
         {
-            tracing::warn!("could not subscribe to revocation events; retrying");
+            tracing::warn!(%error, "could not subscribe to revocation events; retrying");
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         }
