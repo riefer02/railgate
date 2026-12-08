@@ -165,11 +165,36 @@ pub trait ApprovalStore: Send + Sync {
         tenant_id: &str,
         now: OffsetDateTime,
         limit: u32,
+    ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError> {
+        self.pending_page(tenant_id, now, None, limit)
+            .await
+    }
+    /// Pending approvals after `(created_at, id)`, oldest first. `None` starts
+    /// at the beginning. The pair is the cursor; callers page with the last
+    /// item they received.
+    async fn pending_page(
+        &self,
+        tenant_id: &str,
+        now: OffsetDateTime,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: u32,
     ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError>;
     async fn for_job(
         &self,
         tenant_id: &str,
         job_id: Uuid,
+    ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
+        self.for_job_page(tenant_id, job_id, None, u32::MAX)
+            .await
+    }
+    /// One job's approvals after `(created_at, id)`, oldest first. A job can
+    /// be parked more than once, so the list is not schema-bounded.
+    async fn for_job_page(
+        &self,
+        tenant_id: &str,
+        job_id: Uuid,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: u32,
     ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError>;
     /// Oldest-first audit export with an `after` cursor. Pair `after` with
     /// `after_id` to page rows that share a timestamp; export is a read model,
@@ -385,6 +410,30 @@ async fn request_by_id(
         .ok_or(ApprovalError::NotFound)?;
 
     request_from_row(&row)
+}
+
+async fn requests_by_ids(
+    transaction: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+) -> Result<Vec<ApprovalRequest>, ApprovalStoreError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = sqlx::query(
+        "SELECT id, job_id, tenant_id, customer_id, mode, manifest_hash,
+                request_hash, requested_by_sub, requested_by_iss,
+                created_at, expires_at
+         FROM approval_requests
+         WHERE id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(&mut **transaction)
+    .await?;
+
+    rows.iter()
+        .map(request_from_row)
+        .collect()
 }
 
 fn action_from_row(row: &sqlx::postgres::PgRow) -> Result<ActionIntent, ApprovalStoreError> {
@@ -893,6 +942,67 @@ async fn insert_event(
     Ok(())
 }
 
+async fn insert_events(
+    transaction: &mut Transaction<'_, Postgres>,
+    events: &[ApprovalEvent],
+) -> Result<(), ApprovalStoreError> {
+    if events.is_empty() {
+        return Ok(());
+    }
+
+    // One statement for the whole expiry selection, not one per row.
+    let attempts: Vec<Option<i32>> = events
+        .iter()
+        .map(|event| {
+            event
+                .attempt
+                .map(i32::try_from)
+                .transpose()
+                .map_err(|_| ApprovalError::Invalid("event attempt is too large"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    let mut query = QueryBuilder::new(
+        "INSERT INTO approval_events
+         (id, approval_id, action_id, kind, actor_sub, actor_iss, reason,
+          error_code, attempt, happened_at, event_hash) ",
+    );
+    query.push_values(events.iter().zip(&attempts), |mut row, (event, attempt)| {
+        row.push_bind(event.id)
+            .push_bind(event.approval_id)
+            .push_bind(
+                event
+                    .action_id
+                    .as_ref()
+                    .map(ActionId::as_str),
+            )
+            .push_bind(event.kind.as_str())
+            .push_bind(
+                event
+                    .actor
+                    .as_ref()
+                    .map(|actor| actor.sub.as_str()),
+            )
+            .push_bind(
+                event
+                    .actor
+                    .as_ref()
+                    .and_then(|actor| actor.iss.as_deref()),
+            )
+            .push_bind(&event.reason)
+            .push_bind(&event.error_code)
+            .push_bind(*attempt)
+            .push_bind(event.happened_at)
+            .push_bind(event.event_hash.to_vec());
+    });
+    query
+        .build()
+        .execute(&mut **transaction)
+        .await?;
+
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct PgApprovalStore {
     pool: PgPool,
@@ -1234,13 +1344,15 @@ impl ApprovalStore for PgApprovalStore {
         })
     }
 
-    async fn pending(
+    async fn pending_page(
         &self,
         tenant_id: &str,
         now: OffsetDateTime,
+        after: Option<(OffsetDateTime, Uuid)>,
         limit: u32,
     ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError> {
         let limit = i64::from(limit.clamp(1, 100));
+        let (after_at, after_id) = after.unzip();
         let rows = sqlx::query(
             "SELECT r.id, r.job_id, r.tenant_id, r.customer_id, r.mode,
                     r.requested_by_sub, r.requested_by_iss,
@@ -1258,12 +1370,15 @@ impl ApprovalStore for PgApprovalStore {
                    SELECT 1 FROM jobs j
                    WHERE j.id = r.job_id AND j.state = 'awaiting_approval'
                )
+               AND ($4::timestamptz IS NULL OR (r.created_at, r.id) > ($4, $5))
              ORDER BY r.created_at, r.id
              LIMIT $3",
         )
         .bind(tenant_id)
         .bind(now)
         .bind(limit)
+        .bind(after_at)
+        .bind(after_id)
         .fetch_all(&self.pool)
         .await?;
 
@@ -1289,11 +1404,14 @@ impl ApprovalStore for PgApprovalStore {
             .collect()
     }
 
-    async fn for_job(
+    async fn for_job_page(
         &self,
         tenant_id: &str,
         job_id: Uuid,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: u32,
     ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
+        let (after_at, after_id) = after.unzip();
         let mut transaction = self.pool.begin().await?;
         let request_rows = sqlx::query(
             "SELECT id, job_id, tenant_id, customer_id, mode, manifest_hash,
@@ -1301,10 +1419,15 @@ impl ApprovalStore for PgApprovalStore {
                     created_at, expires_at
              FROM approval_requests
              WHERE tenant_id = $1 AND job_id = $2
-             ORDER BY created_at, id",
+               AND ($3::timestamptz IS NULL OR (created_at, id) > ($3, $4))
+             ORDER BY created_at, id
+             LIMIT $5",
         )
         .bind(tenant_id)
         .bind(job_id)
+        .bind(after_at)
+        .bind(after_id)
+        .bind(i64::from(limit))
         .fetch_all(&mut *transaction)
         .await?;
         let requests = request_rows
@@ -1753,11 +1876,14 @@ impl AdmissionStore for PgApprovalStore {
         .await?;
 
         let mut updated = Vec::with_capacity(rows.len());
+        let mut selected: Vec<(Uuid, Uuid, String)> = Vec::with_capacity(rows.len());
+        let mut events = Vec::with_capacity(rows.len());
+
         for row in rows {
             let approval_id: Uuid = row.try_get("id")?;
             let job_id: Uuid = row.try_get("job_id")?;
             let tenant_id: String = row.try_get("tenant_id")?;
-            let event = ApprovalEvent::new(
+            events.push(ApprovalEvent::new(
                 approval_id,
                 None,
                 ApprovalEventKind::Expired,
@@ -1766,24 +1892,61 @@ impl AdmissionStore for PgApprovalStore {
                 None,
                 None,
                 now,
-            )?;
-            insert_event(&mut transaction, &event).await?;
-            let job_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            )?);
+            selected.push((approval_id, job_id, tenant_id));
+        }
+
+        // Events for every selected request, then one update for every job.
+        insert_events(&mut transaction, &events).await?;
+
+        if !selected.is_empty() {
+            let job_ids: Vec<Uuid> = selected
+                .iter()
+                .map(|(_, job_id, _)| *job_id)
+                .collect();
+            let job_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE jobs
                  SET state = 'failed', error_code = 'approval_expired',
                      error_message = 'approval expired', updated_at = now()
-                 WHERE tenant_id = $1 AND id = $2 AND state = 'awaiting_approval'
+                 WHERE id = ANY($1) AND state = 'awaiting_approval'
                  RETURNING {COLUMNS}"
             )))
-            .bind(&tenant_id)
-            .bind(job_id)
-            .fetch_optional(&mut *transaction)
+            .bind(&job_ids)
+            .fetch_all(&mut *transaction)
             .await?;
-            if let Some(job_row) = job_row {
-                let job = row_to_job(&job_row)?;
-                let request =
-                    request_by_id(&mut transaction, &tenant_id, approval_id, false).await?;
-                updated.push((record_for(&mut transaction, request).await?, job));
+
+            // Load the affected requests and their full records in two
+            // batched reads instead of a per-row walk.
+            let updated_ids: std::collections::HashSet<Uuid> = job_rows
+                .iter()
+                .map(|row| row.try_get::<Uuid, _>("id"))
+                .collect::<Result<_, _>>()?;
+            let request_ids: Vec<Uuid> = selected
+                .iter()
+                .filter(|(_, job_id, _)| updated_ids.contains(job_id))
+                .map(|(approval_id, _, _)| *approval_id)
+                .collect();
+
+            let requests = requests_by_ids(&mut transaction, &request_ids).await?;
+            let mut records: HashMap<Uuid, ApprovalRecord> =
+                records_for(&mut transaction, requests)
+                    .await?
+                    .into_iter()
+                    .map(|record| (record.request.id, record))
+                    .collect();
+
+            let mut jobs: HashMap<Uuid, Job> = HashMap::with_capacity(job_rows.len());
+            for row in &job_rows {
+                jobs.insert(row.try_get("id")?, row_to_job(row)?);
+            }
+
+            // Selection order is the expiry order; preserve it.
+            for (approval_id, job_id, _) in &selected {
+                if let Some(job) = jobs.remove(job_id)
+                    && let Some(record) = records.remove(approval_id)
+                {
+                    updated.push((record, job));
+                }
             }
         }
         transaction.commit().await?;

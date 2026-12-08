@@ -99,13 +99,40 @@ pub(super) async fn lock_runtime_artifact(
     Ok(existing.pop())
 }
 
+/// Completions registered per transaction. Small enough that a slow job does
+/// not hold locks for a 200-row page, large enough to amortise the commit.
+const REGISTER_BATCH: usize = 20;
+
 async fn register(pool: &PgPool, job: &Completion) -> Result<(), AdminError> {
     let mut tx = pool
         .begin()
         .await
         .map_err(AdminError::Store)?;
-    let existing = lock_runtime_artifact(&mut tx, &job.tenant_id, &job.id).await?;
-    super::lock_artifact_period(&mut tx, &job.tenant_id, false).await?;
+    register_in(&mut tx, job).await?;
+    tx.commit()
+        .await
+        .map_err(AdminError::Store)
+}
+
+async fn register_batch(pool: &PgPool, jobs: &[Completion]) -> Result<(), AdminError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(AdminError::Store)?;
+    for job in jobs {
+        register_in(&mut tx, job).await?;
+    }
+    tx.commit()
+        .await
+        .map_err(AdminError::Store)
+}
+
+async fn register_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    job: &Completion,
+) -> Result<(), AdminError> {
+    let existing = lock_runtime_artifact(tx, &job.tenant_id, &job.id).await?;
+    super::lock_artifact_period(tx, &job.tenant_id, false).await?;
     let created = existing.is_none();
     let run = &job.id;
     let artifact = if let Some(existing) = existing {
@@ -126,7 +153,7 @@ async fn register(pool: &PgPool, job: &Completion) -> Result<(), AdminError> {
         .bind(run)
         .bind(OutputAdapter::for_extraction(job.is_extraction).kind())
         .bind(run)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(AdminError::Store)?
     };
@@ -139,7 +166,7 @@ async fn register(pool: &PgPool, job: &Completion) -> Result<(), AdminError> {
     .bind(&job.tenant_id)
     .bind(&artifact.principal)
     .bind(run)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(AdminError::Store)?;
     let copied = sqlx::query(
@@ -161,13 +188,13 @@ async fn register(pool: &PgPool, job: &Completion) -> Result<(), AdminError> {
     .bind(run)
     .bind(&artifact.batch_id)
     .bind(&artifact.id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(AdminError::Store)?
     .rows_affected();
     if created || copied > 0 {
         audit::insert(
-            &mut tx,
+            tx,
             &Actor::local("runtime-artifact-observer"),
             if created {
                 "artifact.register"
@@ -180,9 +207,8 @@ async fn register(pool: &PgPool, job: &Completion) -> Result<(), AdminError> {
         .await
         .map_err(AdminError::Store)?;
     }
-    tx.commit()
-        .await
-        .map_err(AdminError::Store)
+
+    Ok(())
 }
 
 async fn completion_page(
@@ -229,13 +255,25 @@ pub(crate) fn spawn(
         loop {
             match completion_page(&runtime, started_at, cursor.clone()).await {
                 Ok(jobs) => {
-                    for job in &jobs {
-                        if let Err(error) = register(&gateway, job).await {
+                    for chunk in jobs.chunks(REGISTER_BATCH) {
+                        if let Err(error) = register_batch(&gateway, chunk).await {
+                            // One bad completion must not discard the rest of
+                            // the chunk; replay each job in its own
+                            // transaction, which is the old behaviour.
                             tracing::warn!(
                                 %error,
-                                job_id = %job.id,
-                                "runtime artifact registration failed"
+                                rows = chunk.len(),
+                                "artifact registration batch failed; retrying individually"
                             );
+                            for job in chunk {
+                                if let Err(error) = register(&gateway, job).await {
+                                    tracing::warn!(
+                                        %error,
+                                        job_id = %job.id,
+                                        "runtime artifact registration failed"
+                                    );
+                                }
+                            }
                         }
                     }
                     cursor = jobs

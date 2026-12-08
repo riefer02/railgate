@@ -1,0 +1,2 @@
+CREATE OR REPLACE VIEW approval_feed AS SELECT * FROM runtime_evidence
+WHERE approval_id IS NOT NULL WITH LOCAL CHECK OPTION;

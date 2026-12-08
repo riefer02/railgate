@@ -258,15 +258,22 @@ impl ApprovalStore for UnavailableApprovalStore {
     ) -> Result<crate::domain::ApprovalEvent, ApprovalStoreError> {
         panic!("not used")
     }
-    async fn pending(
+    async fn pending_page(
         &self,
         _: &str,
         _: time::OffsetDateTime,
+        _: Option<(time::OffsetDateTime, Uuid)>,
         _: u32,
     ) -> Result<Vec<crate::domain::ApprovalSummary>, ApprovalStoreError> {
         panic!("not used")
     }
-    async fn for_job(&self, _: &str, _: Uuid) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
+    async fn for_job_page(
+        &self,
+        _: &str,
+        _: Uuid,
+        _: Option<(time::OffsetDateTime, Uuid)>,
+        _: u32,
+    ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
         Err(ApprovalStoreError::Store(sqlx::Error::RowNotFound))
     }
     async fn export(

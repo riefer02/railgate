@@ -412,10 +412,11 @@ impl ApprovalStore for InMemoryApprovalStore {
         Ok(event)
     }
 
-    async fn pending(
+    async fn pending_page(
         &self,
         tenant_id: &str,
         now: OffsetDateTime,
+        after: Option<(OffsetDateTime, Uuid)>,
         limit: u32,
     ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError> {
         let mut pending: Vec<ApprovalSummary> = self
@@ -427,6 +428,9 @@ impl ApprovalStore for InMemoryApprovalStore {
                 record.request.tenant_id == tenant_id
                     && record.decision.is_none()
                     && record.request.expires_at > now
+                    && after.is_none_or(|(at, id)| {
+                        (record.request.created_at, record.request.id) > (at, id)
+                    })
                     && !record.events.iter().any(|event| {
                         matches!(
                             event.kind,
@@ -442,10 +446,12 @@ impl ApprovalStore for InMemoryApprovalStore {
         Ok(pending)
     }
 
-    async fn for_job(
+    async fn for_job_page(
         &self,
         tenant_id: &str,
         job_id: Uuid,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: u32,
     ) -> Result<Vec<ApprovalRecord>, ApprovalStoreError> {
         let mut records: Vec<ApprovalRecord> = self
             .approvals
@@ -453,11 +459,16 @@ impl ApprovalStore for InMemoryApprovalStore {
             .await
             .values()
             .filter(|record| {
-                record.request.tenant_id == tenant_id && record.request.job_id == job_id
+                record.request.tenant_id == tenant_id
+                    && record.request.job_id == job_id
+                    && after.is_none_or(|(at, id)| {
+                        (record.request.created_at, record.request.id) > (at, id)
+                    })
             })
             .cloned()
             .collect();
         records.sort_by_key(|record| (record.request.created_at, record.request.id));
+        records.truncate(limit.min(10_000) as usize);
 
         Ok(records)
     }

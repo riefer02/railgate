@@ -176,13 +176,23 @@ const MAX_OUTBOX_DRAIN_PER_CALL: u64 = 1_000;
 /// exits; a failed row is retried with a bound, and a dead row no longer
 /// blocks the rows behind it.
 pub(crate) async fn run_outbox(pool: PgPool) {
+    let mut last_gauges = std::time::Instant::now();
     loop {
         match drain_outbox(&pool).await {
             Ok(0) => {
-                update_outbox_gauges(&pool).await;
+                // The depth does not change while idle; a full count every
+                // second is a scan for a value an operator reads on a
+                // dashboard, so refresh it on a slower cadence.
+                if last_gauges.elapsed() >= std::time::Duration::from_secs(30) {
+                    update_outbox_gauges(&pool).await;
+                    last_gauges = std::time::Instant::now();
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
-            Ok(_) => update_outbox_gauges(&pool).await,
+            Ok(_) => {
+                update_outbox_gauges(&pool).await;
+                last_gauges = std::time::Instant::now();
+            }
             Err(error) => {
                 metrics::counter!(crate::metric_names::ADMIN_AUDIT_WRITE_FAILURES_TOTAL)
                     .increment(1);
