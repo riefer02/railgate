@@ -73,6 +73,9 @@ allow_attributes_without_reason = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+# Rule 7: files and functions stop growing silently. The threshold is set in
+# clippy.toml; a function that needs to exceed it carries a reasoned allow.
+too_many_lines = "deny"
 
 [profile.release]
 # Thin LTO and one codegen unit: the binary is built once per release, so build

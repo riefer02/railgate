@@ -85,6 +85,62 @@ impl Default for Heartbeat {
 }
 
 /// Claims and executes one job. Returns `false` when the queue is empty.
+/// The checks that must pass before any connector work. Each failure is a
+/// terminal transition, not an error, so the caller can record evidence once.
+fn preflight_transition(
+    job: &Job,
+    config: &WorkerConfig,
+    pending: Option<&VecDeque<ApprovalUse>>,
+) -> Option<Transition> {
+    if job.provenance.is_some() && job.provenance != config.provenance {
+        return Some(Transition::failed(
+            "execution_config_changed",
+            "the worker configuration differs from admission",
+        ));
+    }
+
+    if pending.is_none()
+        && config
+            .approval_types
+            .contains(&job.job_type)
+    {
+        return Some(Transition::failed(
+            "approval_required",
+            "the current policy requires an approval for this job type",
+        ));
+    }
+
+    let action_requirements = config
+        .action_scopes
+        .get(&job.job_type)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let ceiling = job
+        .admitted_scopes
+        .as_deref()
+        .unwrap_or_default();
+    if !permits_scopes(ceiling, &config.required_scopes)
+        || !permits_scopes(ceiling, action_requirements)
+        || pending.is_some_and(|actions| {
+            actions.iter().any(|used| {
+                !permits_scopes(ceiling, &used.action.scopes)
+                    || !permits_scopes(&used.action.scopes, action_requirements)
+            })
+        })
+    {
+        return Some(Transition::failed(
+            "approval_scope_changed",
+            "current or approved scopes exceed the job's admission grant or require a new approval",
+        ));
+    }
+
+    None
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the job lifecycle is one ordered state machine; the remaining phases share the claim, lease renewal and evidence context, so only independent checks are extracted"
+)]
 pub async fn process_one(
     store: &dyn JobStore,
     approvals: &dyn ApprovalStore,
@@ -183,39 +239,8 @@ pub async fn process_one(
         return Ok(true);
     }
 
-    if job.provenance.is_some() && job.provenance != config.provenance {
-        finish(
-            store,
-            evidence,
-            config,
-            &job,
-            &claim,
-            Transition::failed(
-                "execution_config_changed",
-                "the worker configuration differs from admission",
-            ),
-        )
-        .await?;
-        return Ok(true);
-    }
-
-    if pending.is_none()
-        && config
-            .approval_types
-            .contains(&job.job_type)
-    {
-        finish(
-            store,
-            evidence,
-            config,
-            &job,
-            &claim,
-            Transition::failed(
-                "approval_required",
-                "the current policy requires an approval for this job type",
-            ),
-        )
-        .await?;
+    if let Some(transition) = preflight_transition(&job, config, pending.as_ref()) {
+        finish(store, evidence, config, &job, &claim, transition).await?;
         return Ok(true);
     }
 
@@ -224,28 +249,6 @@ pub async fn process_one(
         .get(&job.job_type)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let ceiling = job
-        .admitted_scopes
-        .as_deref()
-        .unwrap_or_default();
-    if !permits_scopes(ceiling, &config.required_scopes)
-        || !permits_scopes(ceiling, action_requirements)
-        || pending.as_ref().is_some_and(|actions| {
-            actions.iter().any(|used| {
-                !permits_scopes(ceiling, &used.action.scopes)
-                    || !permits_scopes(&used.action.scopes, action_requirements)
-            })
-        })
-    {
-        finish(
-            store, evidence, config, &job, &claim,
-            Transition::failed(
-                "approval_scope_changed",
-                "current or approved scopes exceed the job's admission grant or require a new approval",
-            ),
-        ).await?;
-        return Ok(true);
-    }
 
     let gated = pending.is_some();
     let allow_progress = pending
