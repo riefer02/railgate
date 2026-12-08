@@ -13,11 +13,11 @@ never reads the gateway database. It inherits these risks:
 | Risk | Control | Residual |
 |---|---|---|
 | Forged runtime token | JWKS signature/issuer/audience/expiry, configurable claims, HTTPS JWKS in production | An IdP that mints a shared audience defeats this |
-| Cross-tenant job access | Reads and cancellation require the tenant plus the original subject and customer grant, or a tenant approver | The IdP controls the tenant approver role |
+| Job access | Reads and cancellation look up the job by authenticated tenant and job ID. Within the tenant the API requires the requester with the original customer grant or an approver | Approvers can act across customers in their tenant. The IdP controls the role and tenant claims |
 | Token/key substitution | No forwarded identity is believed; the runtime validates the token itself | `RUNTIME_JWKS_URL` over plaintext HTTP is a deployment error, not blocked outside production |
 | Unbounded work | Shared per-tenant admission and running-claim limits, body ceiling, lease and max attempts | A tenant can accumulate backlog up to its configured admission cap |
-| Evidence loss | Transactional job lifecycle and approval journal with a resumable export | Live stdout and gateway access audit remain best effort. Retention and unarchived database loss can remove evidence |
-| Approval bypass | Write tools are not shipped; the runtime gates configured job types, binds scopes and payload hashes to each action, records immutable request/item decisions, revocation, and outcome, and the worker consumes the exact payload under its lease before executing. A connector checkpoint parks a running job for a newly planned action | A real write connector still needs the deployment scope policy and audit review (ADR 0012) |
+| Evidence loss or rewrite | The runtime commits job lifecycle and approval evidence in Postgres and provides resumable export | Retention and database loss can remove unarchived evidence. The runtime journal has no external signed checkpoint, and live stdout is best effort |
+| Approval bypass | The runtime gates configured job types, binds scopes and payload hashes to actions, and records decisions and outcomes. Before dispatch the worker checks the action against the admission grant and consumes the action under its lease | Decisions check approver authority and may queue work before the worker's scope check. A write connector still needs delegated credentials, target-side authorization, and evidence of the effect (ADR 0012 and ADR 0013) |
 
 ## Trust boundaries
 
@@ -54,7 +54,7 @@ never reads the gateway database. It inherits these risks:
 | Cross-tenant route access | Optional `routes.tenant_id`; a tenant route is invisible to other tenants and never falls through to a shorter prefix | A shared route with broad scopes is reachable by every tenant by design |
 | Browser origin abuse / DNS rebinding | `Origin` is validated against an exact allow-list when CORS is configured; preflight is answered before auth; upstream CORS headers are stripped | With CORS unset, browser clients are not origin-checked; an MCP deployment should configure the allow-list |
 | Audit tampering or gaps | Control-plane rows are hash-chained and `admin audit verify` walks the chain; clearing a row's marker and hash, editing it, reordering it, or placing a row outside the chain after it started breaks verification. Credential mutations write their audit intent to `audit_outbox` in the same transaction, so a crash cannot leave an active key with no event. Per-call audit is route-gated with status-derived decisions, a bounded queue and explicit drop/write-failure metrics; identifiers only | The chain is unkeyed and starts at the oldest retained row, so a writer who can recompute the suffix, clear a marker *and* rewrite what follows, or remove the oldest rows is not detected; export to an append-only sink for that threat. Data-plane audit still drops under sustained overload by design. |
-| Call-ledger tampering or gaps | Opted-in routes write a synchronous, per-run `call_ledger` row in the same transaction that claims `seq`; writers for one run are serialized in-process and the database CAS remains the cross-replica guard; `admin ledger verify` walks one run or a tenant and names the first break. Editing a row, deleting a middle row, deleting the tail, a `seq` gap, an edit to the derived `run_state` counters, or an edit to `run_tools` membership is detected. A ledger write failure denies the call instead of leaving no evidence. `x-run-id` is namespaced by the authenticated tenant, so a caller cannot read or extend another tenant's chain | The chain is unkeyed and lives in the same database. A writer with database write access can recompute the suffix, and whole-run retention is indistinguishable from deleting a run. `run_tools` is policy state and is not chained, but its membership and first `seq` are checked against the ledger rows. A caller can start a fresh run id to reset a per-run budget; run ids are namespaced by `(tenant, principal)`, and per-tenant and per-user rate limits are the backstop. The ledger has no approval workflow and no external anchor in v1; export it to an append-only sink if the threat includes a database writer. |
+| Call-ledger tampering or gaps | Opted-in routes write the ledger row in the transaction that claims its sequence and deny dispatch if the write fails. The plain walk verifies retained rows, counters, and tool membership. External signed checkpoints detect rewritten or shortened anchored runs, and signed prune confirmations account for deliberate deletions | The plain walk trusts the database. External coverage begins when a checkpoint is signed. Preserve an independent manifest tip to detect rollback of the manifest tail. Someone with both the signing key and database write access can forge history. Callers can reset a per-run budget with a fresh ID unless a route requires an issuer-controlled run grant. |
 | Secret leakage to logs | No secret is logged; upstream errors logged by kind, not `Display`; request ids sanitized; tool arguments are not audited | URL paths and tool arguments may still contain caller-chosen secrets if callers put them there |
 | Resource exhaustion | Body limits, whole-request deadline, header-read timeout, connection cap, per-IP and per-tenant rate limits, a single-flight cached readiness probe that never holds its state lock across the ping. The opt-in call ledger adds one synchronous write and a caller-controlled run count | In-process limits are per replica; ledger growth is bounded by tenant/user rate limits and whole-run retention |
 | Amplification via retries | Idempotent, body-less retries only, gated by a token-bucket retry budget | Retried requests still reach the upstream twice |
@@ -75,8 +75,9 @@ never reads the gateway database. It inherits these risks:
 - The database is on a private network and its credentials are injected from a secret store.
 - Operators are identified by named admin tokens; scopes bound what each may do, but all
   scopes are still coarse (`config:write` covers every route and upstream).
-- One organization per deployment for v1. Shared deployments need tenant-scoped
-  admin roles and audit partitioning before they are supported.
+- Operate one organization per deployment. Before sharing a deployment across
+  organizations, verify IdP tenant and approver assignments, connector partitions,
+  tenant-scoped administration, and audit archive access.
 
 ## Open work
 
@@ -96,13 +97,9 @@ never reads the gateway database. It inherits these risks:
   `RUNTIME_CONNECTOR_ALLOW_STATIC_TOKEN=true` explicitly accepts that model.
 - Record-level authorization remains in the MCP server or data API; the gateway must
   not become the only authorization layer.
-- Audit integrity has a known ceiling. The control-plane chain is unkeyed and anchored at
-  the oldest retained row, so it detects edits and reordering but not a writer who
-  recomputes the suffix or prunes the head. The per-call data-plane audit is unhashed by
-  design and may drop. The call ledger is unkeyed too, and whole-run retention is a
-  deliberate way to remove a run, so it detects quiet edits and missing rows but not a
-  database writer who recomputes the chain. Ship the audit and the ledger to an
-  append-only sink if the threat includes database write access.
+- Independent evidence for the runtime journal and the gateway control-plane audit
+  remains open. The gateway call-ledger manifest covers the opted-in call ledger
+  through its last signed checkpoints. [ADR 0014](adr/0014-ledger-anchors.md)
 - Approval for high-risk tools is enforceable for the admission-gated job shape: the
   runtime gates configured types, records payload-bound decisions, and the worker
   consumes the approved action before executing and supports a connector checkpoint.

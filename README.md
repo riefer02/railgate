@@ -24,9 +24,8 @@ adapted — see [Running and adapting this](#running-and-adapting-this).
 
 ## Status
 
-Quality-grade working software: self-hosted, MIT licensed, and tested in this repository.
-The gateway data plane and control plane are complete: API-key and OAuth 2.1
-resource-server authentication with a
+Railgate is self-hosted, MIT licensed, and tested in this repository. The gateway provides
+API-key and OAuth 2.1 resource-server authentication with a
 bounded-staleness credential cache, a Postgres-backed route table with live reload, a
 streaming proxy with strict header hygiene, MCP tool policy with argument validation,
 per-call audit, per-IP, per-tenant, per-user and per-tool limits, per-upstream circuit
@@ -43,16 +42,14 @@ The guarantees are structural where they can be:
 - **Configuration fails closed.** A production deployment cannot start with a development
   secret, an empty upstream allowlist, a missing pepper, an unauthenticated metrics
   endpoint, a public admin bind without an explicit opt-in, or a short admin token.
-- **Postgres is not on the steady-state request path, with one opt-in exception.** Policy
-  is compiled to memory and swapped atomically. A credential-cache miss is one bounded
-  read, and readiness keeps the last good snapshot while that cache can still serve — the
-  readiness window is never shorter than the cache lifetime, so a database blip does not
-  drain the fleet first. Routes with a `sequence` policy write their per-run ledger
-  synchronously and fail closed; routes without one never touch Postgres on the path.
-- **Every failure carries the request id.** Every request that reaches a route is audited
-  with its tenant and subject, whether allowed or denied, and with any claims the operator
-  configured. A JSON-RPC batch is one audited request naming its first tool; the opt-in
-  call ledger is one row per `tools/call`.
+- **Route policy is served from memory.** Policy snapshots are swapped atomically.
+  Credential-cache misses can read Postgres. Readiness retains the last good route
+  snapshot while the cache can still serve. Requests that opt into sequence accounting
+  write their per-run ledger synchronously and fail closed if the write fails.
+- **Gateway request failures carry the request id.** Route audit events record the decision, available
+  caller identity, and configured claims. The bounded audit queue can drop events. A
+  JSON-RPC batch produces one data audit event naming its first tool. The opt-in call
+  ledger writes one row per `tools/call` and denies the call if that write fails.
 - **Header hygiene in both directions.** Hop-by-hop, `Connection`-named, forwarded,
   credential, trace and gateway-owned headers are stripped; redirects are never followed.
 - **Egress is resolved, not just parsed.** An allowlisted hostname is filtered by address
@@ -72,16 +69,15 @@ The guarantees are structural where they can be:
 Known limits, stated rather than discovered:
 
 - Rate limits, retry budgets and circuit breakers are per replica. `RATE_LIMIT_REPLICAS`
-  divides the local rate budgets so a static fleet keeps its cluster-wide promise
-  approximately true; uneven load still overshoots, and a shared limiter is still the
-  real fix at scale.
+  divides the local rate budgets across a fixed replica count. Uneven traffic can exceed
+  the intended cluster-wide limit. An enforced shared limit requires a shared limiter.
 - Not independently audited. The threat model, the controls it claims, and the tests that
   enforce them live in [`docs/threat-model.md`](docs/threat-model.md) and
   [`SECURITY.md`](SECURITY.md).
 
-Ships with a distroless non-root image, a compose stack, Kubernetes manifests with
-readiness/liveness probes, a PodDisruptionBudget and an HPA, Prometheus alert rules, and a
-Caddy edge-TLS example.
+Railgate ships a distroless non-root image, a Compose stack, Kubernetes manifests with
+probes and autoscaling, Prometheus alert rules, and a Caddy edge-TLS configuration. The
+checked-in Kubernetes image placeholders need the paired digests from a verified release.
 
 ## Quick start
 
@@ -174,10 +170,10 @@ gateway gate (`just check`) never builds it. It has its own database and migrati
 The runtime owns the job state machine, workers, lease-based retries, cancellation, and
 execution evidence. Action-bound approvals are wired through admission, the approver
 API, decisions, per-item decisions, revocation, expiry, outcomes, a dashboard, worker
-consumption, and the connector checkpoint (ADR 0012). Connector credentials are resolved
-per job through a provider seam; the reference connector uses a static development token,
-and production write connectors use the job-scoped contract in ADR 0013. The runtime's
-HTTP API (`POST /jobs`, `GET/DELETE /jobs/{id}`) is exposed on its own listener. The
+consumption, and the connector checkpoint (ADR 0012). The shipped connector uses a
+configured static read credential through a per-job provider interface. Delegated connector
+credentials are planned in ADR 0013. The runtime exposes its HTTP API (`POST /jobs`,
+`GET/DELETE /jobs/{id}`) on its own listener. The
 gateway can proxy it as a configured `/agent` upstream route with OAuth exchange; it
 does not interpret job state. First-class gateway admission and a runtime-audience token
 grant remain the planned boundary in ADR 0008.
@@ -211,6 +207,33 @@ workspace split are
 [ADR 0012](docs/adr/0012-action-bound-approvals.md) (action-bound human approvals).
 The runtime validates access tokens against a cached JWKS; issuer, JWKS URL, audience,
 clock skew, and the tenant/customer/parent claim names are configuration.
+
+#### Runtime capabilities and limits
+
+- **Asynchronous execution.** Runtime replicas share a durable queue with per-tenant
+  admission and running limits, fenced leases, timeouts, and checkpoint recovery. The
+  queue smoke test checks backpressure and progress for another tenant. Queue-driven
+  autoscaling needs the optional metrics adapter. Deployment capacity needs a test with
+  representative jobs, the target connector, and its database. [Queue testing](docs/chaos.md#release-and-queue-checks)
+- **Tool access.** The shipped runtime connector supports read-only HTTP `list`, `search`,
+  and `get` against one configured origin. The gateway can proxy configured MCP tools.
+  Runtime tool discovery, delegated connector tokens, and a verified write connector
+  remain open work. A write connector must enforce target-side authorization, confirm
+  effects, and define which outcomes can be retried safely. [Connector credentials](docs/adr/0013-job-scoped-connector-credentials.md)
+- **Audit evidence.** The runtime commits lifecycle and approval evidence to its journal.
+  Export it before retention and retain target receipts for side effects. The gateway's
+  signed anchors cover its own opted-in call ledger. The runtime has no external signed
+  checkpoints. A separate archive lets operators compare exported events after a restore.
+  [Runtime recovery and evidence](docs/runbook.md#back-up-and-restore)
+- **Deployment isolation.** Job reads and cancellation are tenant-scoped. Within a tenant,
+  the job owner must match the original customer grant, and approvers can act across
+  customers. Use one organization per deployment until shared administration, archive
+  access, and connector isolation have been verified. [Threat model](docs/threat-model.md#runtime-trust-boundary)
+
+The next tool integration should prove one delegated connector end to end. Exercise
+grant expiry and revocation, a worker restart during dispatch, and recovery from an
+uncertain target result. Keep the job journal and target receipt outside the database
+recovery point so an operator can reconcile the action after a restore.
 
 ## Routing model
 
@@ -577,9 +600,9 @@ The metrics endpoint shares the public listener — keep it off the edge with ne
 
 ## Performance
 
-Measured 2026-11-19 with `just bench` on the development machine over loopback: release
-build, 50 concurrent connections, 10 s, warm credential cache, rate limits disabled,
-`LOG_LEVEL=warn`.
+Measured gateway overhead over loopback with `just bench` on 2026-11-19. The run used
+a release build, 50 concurrent connections, a 10-second window, a warm credential cache,
+disabled rate limits, and `LOG_LEVEL=warn`. The machine specifications were not recorded.
 
 | Path | Throughput | p50 | p99 |
 |---|---:|---:|---:|
@@ -699,9 +722,9 @@ with the runbook's client-address check.
 
 ## Scaling and replicas
 
-The gateway keeps no request-affecting state that needs to be shared, with one narrow
-exception: the opt-in per-run call ledger is shared because a run is sequential. Run as
-many replicas as you like behind one load balancer, all pointing at the same Postgres.
+Gateway replicas can serve behind one load balancer and use the same Postgres. The
+opt-in call ledger shares per-run sequence state. Capacity depends on database pool
+headroom, audit volume, upstream limits, and traffic distribution across replicas.
 
 | State | Scope | How it converges |
 |---|---|---|
