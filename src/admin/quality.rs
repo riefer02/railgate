@@ -133,7 +133,9 @@ impl AdminService {
                     json!({"scored_day": day})
                 }
                 QualityCommand::Queue { tenant, day } => {
-                    self.quality_queue(&tenant, &day)
+                    // The CLI prints one window; the HTTP API accepts
+                    // `limit`/`offset` for the rest.
+                    self.quality_queue(&tenant, &day, 1_000, 0)
                         .await?
                 }
                 QualityCommand::Review {
@@ -188,23 +190,41 @@ fn review_day(day: &str) -> Result<time::Date, AdminError> {
 }
 
 impl AdminService {
-    pub(super) async fn quality_queue(&self, tenant: &str, day: &str) -> Result<Value, AdminError> {
+    pub(super) async fn quality_queue(
+        &self,
+        tenant: &str,
+        day: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Value, AdminError> {
         sqlx::query_scalar(
-            "SELECT coalesce(jsonb_agg(jsonb_build_object('artifact_id', s.artifact_id,
-                'external_ref', a.external_ref, 'kind', a.kind, 'priority_slice', s.priority_slice,
-                'random_slice', s.random_slice, 'rules_verdict', r.verdict, 'rules_reason', r.reason,
-                'evidence_refs', coalesce((
-                    SELECT jsonb_agg(t.ledger_id::text ORDER BY t.ledger_id)
-                    FROM artifact_attempts t WHERE t.artifact_id = s.artifact_id AND t.decision = 'allow'
-                ), '[]'::jsonb)) ORDER BY s.priority_slice DESC, s.artifact_id), '[]'::jsonb)
-             FROM quality_human_sample s JOIN artifacts a ON a.id = s.artifact_id
-             JOIN quality_verdicts r ON (r.tenant_id, r.day, r.artifact_id) = (s.tenant_id, s.day, s.artifact_id)
-             WHERE s.tenant_id = $1 AND s.day = $2 AND r.stage = 'rules' AND NOT EXISTS (
-                SELECT 1 FROM quality_verdicts v WHERE v.tenant_id = s.tenant_id AND v.day = s.day
-                  AND v.artifact_id = s.artifact_id AND v.stage = 'human'
-             )",
+            "SELECT coalesce(jsonb_agg(q.item ORDER BY q.priority_slice DESC, q.artifact_id), '[]'::jsonb)
+             FROM (
+                 SELECT jsonb_build_object('artifact_id', s.artifact_id,
+                     'external_ref', a.external_ref, 'kind', a.kind, 'priority_slice', s.priority_slice,
+                     'random_slice', s.random_slice, 'rules_verdict', r.verdict, 'rules_reason', r.reason,
+                     'evidence_refs', coalesce((
+                         SELECT jsonb_agg(t.ledger_id::text ORDER BY t.ledger_id)
+                         FROM artifact_attempts t WHERE t.artifact_id = s.artifact_id AND t.decision = 'allow'
+                     ), '[]'::jsonb)) AS item,
+                     s.priority_slice, s.artifact_id
+                 FROM quality_human_sample s JOIN artifacts a ON a.id = s.artifact_id
+                 JOIN quality_verdicts r ON (r.tenant_id, r.day, r.artifact_id) = (s.tenant_id, s.day, s.artifact_id)
+                 WHERE s.tenant_id = $1 AND s.day = $2 AND r.stage = 'rules' AND NOT EXISTS (
+                    SELECT 1 FROM quality_verdicts v WHERE v.tenant_id = s.tenant_id AND v.day = s.day
+                      AND v.artifact_id = s.artifact_id AND v.stage = 'human'
+                 )
+                 ORDER BY s.priority_slice DESC, s.artifact_id
+                 LIMIT $3 OFFSET $4
+             ) q",
         )
-        .bind(tenant).bind(review_day(day)?).fetch_one(&self.pool).await.map_err(AdminError::Store)
+        .bind(tenant)
+        .bind(review_day(day)?)
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(AdminError::Store)
     }
 
     pub(super) async fn quality_review(

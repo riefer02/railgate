@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row as _, Transaction, types::Json};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row as _, Transaction, types::Json};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -762,36 +762,47 @@ async fn insert_approval_records(
     request: &ApprovalRequest,
     actions: &[ActionIntent],
 ) -> Result<(), ApprovalStoreError> {
-    for action in actions {
-        let risks: Vec<String> = action
-            .risk_classes
-            .iter()
-            .map(|risk| risk.as_str().to_owned())
-            .collect();
-        sqlx::query(
+    // One statement per table, not one per item: a manifest may carry 256
+    // actions, and a round trip each made creation a 512-statement
+    // transaction.
+    let indices: Vec<i32> = actions
+        .iter()
+        .map(|action| {
+            i32::try_from(action.action_index)
+                .map_err(|_| ApprovalError::Invalid("action_index is too large"))
+        })
+        .collect::<Result<_, _>>()?;
+
+    if !actions.is_empty() {
+        let mut intents = QueryBuilder::new(
             "INSERT INTO action_intents
              (id, job_id, step_id, action_index, tool_name, arguments, target,
-              risk_classes, scopes, payload_hash, policy_version, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-             ON CONFLICT (id) DO NOTHING",
-        )
-        .bind(action.id.as_str())
-        .bind(action.job_id)
-        .bind(&action.step_id)
-        .bind(
-            i32::try_from(action.action_index)
-                .map_err(|_| ApprovalError::Invalid("action_index is too large"))?,
-        )
-        .bind(&action.tool_name)
-        .bind(Json(&action.arguments))
-        .bind(&action.target)
-        .bind(&risks)
-        .bind(&action.scopes)
-        .bind(action.payload_hash.to_vec())
-        .bind(&action.policy_version)
-        .bind(action.created_at)
-        .execute(&mut **transaction)
-        .await?;
+              risk_classes, scopes, payload_hash, policy_version, created_at) ",
+        );
+        intents.push_values(actions.iter().zip(&indices), |mut row, (action, index)| {
+            let risks: Vec<String> = action
+                .risk_classes
+                .iter()
+                .map(|risk| risk.as_str().to_owned())
+                .collect();
+            row.push_bind(action.id.as_str())
+                .push_bind(action.job_id)
+                .push_bind(&action.step_id)
+                .push_bind(*index)
+                .push_bind(&action.tool_name)
+                .push_bind(Json(&action.arguments))
+                .push_bind(&action.target)
+                .push_bind(risks)
+                .push_bind(&action.scopes)
+                .push_bind(action.payload_hash.to_vec())
+                .push_bind(&action.policy_version)
+                .push_bind(action.created_at);
+        });
+        intents.push(" ON CONFLICT (id) DO NOTHING");
+        intents
+            .build()
+            .execute(&mut **transaction)
+            .await?;
     }
 
     sqlx::query(
@@ -814,16 +825,21 @@ async fn insert_approval_records(
     .execute(&mut **transaction)
     .await?;
 
-    for (index, action) in actions.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO approval_request_items (approval_id, action_id, item_index)
-             VALUES ($1, $2, $3)",
-        )
-        .bind(request.id)
-        .bind(action.id.as_str())
-        .bind(i32::try_from(index).map_err(|_| ApprovalError::Invalid("too many items"))?)
-        .execute(&mut **transaction)
-        .await?;
+    if !actions.is_empty() {
+        let mut items = QueryBuilder::new(
+            "INSERT INTO approval_request_items (approval_id, action_id, item_index) ",
+        );
+        items.push_values(actions.iter().enumerate(), |mut row, (index, action)| {
+            // `actions.len()` fits in i32 because `indices` converted every
+            // action_index above; the item index is bounded by the same length.
+            row.push_bind(request.id)
+                .push_bind(action.id.as_str())
+                .push_bind(index as i32);
+        });
+        items
+            .build()
+            .execute(&mut **transaction)
+            .await?;
     }
 
     Ok(())
