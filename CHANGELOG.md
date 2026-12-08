@@ -7,6 +7,13 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- Daily signed gateway call-ledger anchors and confirmed prune tombstones in a
+  separate manifest, with verification of rewrites and missing runs.
+- An approval-bound record-note tool with short-lived action credentials,
+  target-side grants, and durable target receipts. The isolated recovery check
+  covers a killed worker and a restored runtime database.
+- Signed snapshots of runtime lifecycle and approval evidence with offline
+  verification and comparison against restored rows and target receipts.
 - A configurable attribution lookback (`ACCOUNTING_ATTRIBUTION_WINDOW_DAYS`,
   default 90, `0` unbounded) and explicit `from`/`to` bounds on the CLI and HTTP
   cost report. The window is half-open and applied before the aggregate.
