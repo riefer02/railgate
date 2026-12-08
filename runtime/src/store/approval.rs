@@ -111,7 +111,10 @@ pub trait ApprovalStore: Send + Sync {
     ) -> Result<ApprovalRecord, ApprovalStoreError>;
     /// Append a per-item decision for a manifest. It does not move the job;
     /// the request decision remains the release gate.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     async fn decide_item(
         &self,
         tenant_id: &str,
@@ -143,7 +146,10 @@ pub trait ApprovalStore: Send + Sync {
     ) -> Result<ApprovalRecord, ApprovalStoreError>;
     /// Append the connector outcome for a consumed attempt. One outcome per
     /// `(action_id, attempt)`; a duplicate returns the first row.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     async fn record_outcome(
         &self,
         tenant_id: &str,
@@ -1370,7 +1376,10 @@ impl ApprovalStore for PgApprovalStore {
         Ok(record)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     async fn record_outcome(
         &self,
         tenant_id: &str,
@@ -2117,7 +2126,10 @@ impl ApprovalStore for InMemoryApprovalStore {
         Ok(record.clone())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     async fn record_outcome(
         &self,
         tenant_id: &str,

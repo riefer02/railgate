@@ -44,4 +44,21 @@ if matches=$(grep -REn '(INSERT INTO|UPDATE|DELETE FROM|FROM|JOIN) api_keys' src
     report_violation "api_keys SQL belongs in src/auth/store" "$matches"
 fi
 
+# Rule 10: a query names the columns it reads. `SELECT *` hides schema drift
+# from the compiler and from review, and grows the row shape silently.
+if matches=$(grep -REni 'select[[:space:]]+\*' src --include='*.rs' 2>/dev/null); then
+    report_violation "queries name their columns instead of SELECT *" "$matches"
+fi
+
+# Rule 47: a glob re-export makes the owner of a name invisible to grep and to
+# a reviewer. Re-export explicit names instead.
+if matches=$(grep -REn 'pub(\([a-z]+\))? use [^;]*::\*' src --include='*.rs' 2>/dev/null); then
+    report_violation "re-export explicit names, never a glob" "$matches"
+fi
+
+# Rule 15: the request path moves bytes; it does not touch the filesystem.
+if matches=$(grep -REn 'std::fs::|tokio::fs::' src/routes src/proxy.rs src/mcp --include='*.rs' 2>/dev/null); then
+    report_violation "no filesystem access in the request path" "$matches"
+fi
+
 finish_architecture_checks

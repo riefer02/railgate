@@ -6,6 +6,13 @@
 //! `tools/list`, `tools/call`, and `server/discover` well enough to exercise
 //! the gateway's policy, audit, and timing paths. No authentication.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::disallowed_methods,
+    reason = "a local development stub: it reads its own bind settings and answers whatever it is sent"
+)]
+
 use axum::{Json, Router, routing::post};
 use serde_json::{Value, json};
 

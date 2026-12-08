@@ -1189,7 +1189,10 @@ pub async fn run_lease_sweep(
 
 /// Runs until the process is stopped. A failed iteration is logged and the
 /// loop continues; a poisoned queue must not kill the worker.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 pub async fn run_forever(
     store: Arc<dyn JobStore>,
     approvals: Arc<dyn ApprovalStore>,
@@ -1239,7 +1242,10 @@ pub async fn run_forever(
 /// Restarts a worker that exits without a shutdown. Connector panics are caught
 /// inside `process_one`; this covers a panic in the store or evidence path, and
 /// a task that returns for any other reason.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 pub async fn supervise(
     store: Arc<dyn JobStore>,
     approvals: Arc<dyn ApprovalStore>,

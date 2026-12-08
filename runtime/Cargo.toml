@@ -50,3 +50,13 @@ tower = { version = "0.5.3", features = ["util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[lints.clippy]
+# The runtime mirrors the gateway: prose invariants become compiler errors.
+unwrap_used = "deny"
+expect_used = "deny"
+allow_attributes_without_reason = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+

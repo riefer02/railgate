@@ -1,0 +1,11 @@
+# Runtime lint settings. The pinned toolchain sets the floor; the rules that
+# matter live in Cargo.toml `[lints]`. Environment reads belong in
+# `src/config.rs`, so the same disallowed-method list as the gateway applies.
+msrv = "1.99"
+
+disallowed-methods = [
+  { path = "std::env::var", reason = "read settings through src/config.rs" },
+  { path = "std::env::var_os", reason = "read settings through src/config.rs" },
+  { path = "std::env::vars", reason = "read settings through src/config.rs" },
+  { path = "reqwest::Client::new", reason = "use the shared client factory so timeouts and pooling are consistent" },
+]

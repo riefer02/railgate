@@ -335,7 +335,10 @@ impl std::fmt::Debug for ActionIntent {
 }
 
 impl ActionIntent {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     pub fn new(
         job_id: Uuid,
         step_id: impl Into<String>,
@@ -463,7 +466,10 @@ pub struct ApprovalRequest {
 }
 
 impl ApprovalRequest {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     pub fn new(
         job_id: Uuid,
         tenant_id: impl Into<String>,
@@ -781,7 +787,10 @@ pub struct ApprovalEvent {
 }
 
 impl ApprovalEvent {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     pub fn new(
         approval_id: Uuid,
         action_id: Option<ActionId>,
@@ -907,7 +916,10 @@ impl ApprovalRecord {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 fn payload_hash(
     job_id: Uuid,
     step_id: &str,
@@ -963,7 +975,10 @@ fn manifest_hash(actions: &[ActionIntent]) -> Result<[u8; 32], ApprovalError> {
     Ok(Sha256::digest(&material).into())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 fn request_hash(
     id: Uuid,
     job_id: Uuid,
@@ -991,7 +1006,10 @@ fn request_hash(
     hash_json(&material)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 fn decision_hash(
     id: Uuid,
     approval_id: Uuid,
@@ -1013,7 +1031,10 @@ fn decision_hash(
     hash_json(&material)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 fn item_decision_hash(
     id: Uuid,
     approval_id: Uuid,
@@ -1037,7 +1058,10 @@ fn item_decision_hash(
     hash_json(&material)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters are distinct values with no natural grouping"
+)]
 fn event_hash(
     id: Uuid,
     approval_id: Uuid,

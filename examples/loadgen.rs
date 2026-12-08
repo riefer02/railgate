@@ -4,6 +4,13 @@
 //!
 //! Prints one line: `requests=… rps=… p50=…ms p95=…ms p99=…ms errors=…`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::disallowed_methods,
+    reason = "a local benchmark harness: direct failure and an explicit token from the environment are the interface"
+)]
+
 use std::{
     sync::{
         Arc,

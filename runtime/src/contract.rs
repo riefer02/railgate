@@ -159,7 +159,10 @@ impl JobEvidence {
 
     /// An approval event. The action payload never enters evidence; the detail
     /// carries the identifiers and the payload hash an auditor needs to join.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     pub fn for_approval(
         event_type: &str,
         environment: &str,
