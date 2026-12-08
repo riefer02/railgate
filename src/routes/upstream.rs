@@ -361,27 +361,7 @@ async fn apply_tool_policy(
     // `Transfer-Encoding`, so a header-only check would forward an unparsed
     // body and bypass the policy.
     if request.method() != axum::http::Method::POST {
-        let (mut parts, body) = request.into_parts();
-        let bytes = axum::body::to_bytes(body, state.body_limit)
-            .await
-            .map_err(|_| AppError::PayloadTooLarge)?;
-
-        if !bytes.is_empty() {
-            audit.deny();
-            return Ok(header_mismatch("MCP request bodies must use POST"));
-        }
-
-        if let Ok(length) = HeaderValue::from_str(&bytes.len().to_string()) {
-            parts
-                .headers
-                .insert(header::CONTENT_LENGTH, length);
-        }
-
-        return Ok(PolicyOutcome::Forward(
-            Request::from_parts(parts, Body::from(bytes)),
-            None,
-            None,
-        ));
+        return forward_non_post(request, state.body_limit, audit).await;
     }
 
     let allowed = route
@@ -411,44 +391,17 @@ async fn apply_tool_policy(
             .map(|validator| validator as &dyn mcp::CallValidator),
     ) {
         Ok(evaluated) => {
-            // A batch has no single unambiguous method/name/version. A header
-            // that claims one is a routing/authorization split-brain.
-            if evaluated.batch
-                && (claimed_method.is_some() || claimed_name.is_some() || claimed_version.is_some())
-            {
-                audit.deny();
-                return Ok(header_mismatch(
-                    "MCP header is not valid on a JSON-RPC batch",
-                ));
-            }
-
-            if claimed_method
-                .as_deref()
-                .is_some_and(|claimed| claimed != evaluated.method)
-            {
-                audit.deny();
-                return Ok(header_mismatch(
-                    "Mcp-Method does not match the JSON-RPC body",
-                ));
-            }
-
-            if claimed_name
-                .as_deref()
-                .is_some_and(|claimed| evaluated.tool.as_deref() != Some(claimed))
-            {
-                audit.deny();
-                return Ok(header_mismatch("Mcp-Name does not match params.name"));
-            }
-
-            if let (Some(claimed), Some(body_version)) = (
-                claimed_version.as_deref(),
+            if let Some(response) = disagreeing_header(
+                evaluated.batch,
+                &evaluated.method,
+                evaluated.tool.as_deref(),
                 evaluated.protocol_version.as_deref(),
-            ) && claimed != body_version
-            {
-                audit.deny();
-                return Ok(header_mismatch(
-                    "MCP-Protocol-Version does not match the request metadata",
-                ));
+                claimed_method.as_deref(),
+                claimed_name.as_deref(),
+                claimed_version.as_deref(),
+                audit,
+            ) {
+                return Ok(response);
             }
 
             audit.mcp(Some(&evaluated.method), evaluated.tool.as_deref());
@@ -844,6 +797,37 @@ fn single_header(headers: &HeaderMap, name: &str) -> Result<Option<String>, AppE
 }
 
 /// A `400` with a JSON-RPC `HeaderMismatch` body.
+/// Non-POST MCP requests are the server-to-client stream (GET) or a session
+/// teardown (DELETE). They may carry a body only if the policy allows it, but
+/// an unexpected body is refused rather than forwarded unparsed.
+async fn forward_non_post(
+    request: Request,
+    body_limit: usize,
+    audit: &mut AuditDraft,
+) -> Result<PolicyOutcome, AppError> {
+    let (mut parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, body_limit)
+        .await
+        .map_err(|_| AppError::PayloadTooLarge)?;
+
+    if !bytes.is_empty() {
+        audit.deny();
+        return Ok(header_mismatch("MCP request bodies must use POST"));
+    }
+
+    if let Ok(length) = HeaderValue::from_str(&bytes.len().to_string()) {
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, length);
+    }
+
+    Ok(PolicyOutcome::Forward(
+        Request::from_parts(parts, Body::from(bytes)),
+        None,
+        None,
+    ))
+}
+
 fn header_mismatch(message: &str) -> PolicyOutcome {
     let response = (
         StatusCode::BAD_REQUEST,
@@ -853,6 +837,51 @@ fn header_mismatch(message: &str) -> PolicyOutcome {
         .into_response();
 
     PolicyOutcome::Deny(response)
+}
+
+/// A batch has no single method/name/version, and a claimed header that
+/// disagrees with the body is a routing/authorization split-brain. Kept out of
+/// the pipeline so the happy path reads as one sequence.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each claimed header is compared explicitly; grouping them would hide which header disagreed"
+)]
+fn disagreeing_header(
+    batch: bool,
+    method: &str,
+    tool: Option<&str>,
+    protocol_version: Option<&str>,
+    claimed_method: Option<&str>,
+    claimed_name: Option<&str>,
+    claimed_version: Option<&str>,
+    audit: &mut AuditDraft,
+) -> Option<PolicyOutcome> {
+    let mut deny = |message: &str| {
+        audit.deny();
+        header_mismatch(message)
+    };
+
+    if batch && (claimed_method.is_some() || claimed_name.is_some() || claimed_version.is_some()) {
+        return Some(deny("MCP header is not valid on a JSON-RPC batch"));
+    }
+
+    if claimed_method.is_some_and(|claimed| claimed != method) {
+        return Some(deny("Mcp-Method does not match the JSON-RPC body"));
+    }
+
+    if claimed_name.is_some_and(|claimed| tool != Some(claimed)) {
+        return Some(deny("Mcp-Name does not match params.name"));
+    }
+
+    if let (Some(claimed), Some(body_version)) = (claimed_version, protocol_version)
+        && claimed != body_version
+    {
+        return Some(deny(
+            "MCP-Protocol-Version does not match the request metadata",
+        ));
+    }
+
+    None
 }
 
 /// True for a message or batch whose only messages are notifications. The

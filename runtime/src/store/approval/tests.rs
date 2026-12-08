@@ -630,3 +630,58 @@ async fn a_changed_payload_is_a_new_action_and_a_new_request() {
     assert_ne!(first.request.id, changed.request.id);
     assert_ne!(first.items[0].action.id, changed.items[0].action.id);
 }
+
+#[tokio::test]
+async fn approval_listings_page_on_the_created_at_id_cursor() {
+    let store = InMemoryApprovalStore::new();
+    let job = Uuid::new_v4();
+
+    for index in 0..3 {
+        store
+            .create(new_approval(
+                job,
+                vec![action(job, index, 10 + i64::from(index))],
+            ))
+            .await
+            .expect("approval");
+    }
+
+    let first = store
+        .for_job_page("acme", job, None, 2)
+        .await
+        .expect("first page");
+    assert_eq!(first.len(), 2, "the limit is honoured");
+
+    let last = first.last().expect("last record");
+    let cursor = Some((last.request.created_at, last.request.id));
+    let second = store
+        .for_job_page("acme", job, cursor, 2)
+        .await
+        .expect("second page");
+    assert_eq!(second.len(), 1, "the remainder is on the next page");
+    assert!(
+        !second
+            .iter()
+            .any(|record| record.request.id == first[0].request.id
+                || record.request.id == first[1].request.id),
+        "pages do not overlap"
+    );
+
+    let at = now();
+    let pending_first = store
+        .pending_page("acme", at, None, 1)
+        .await
+        .expect("first pending page");
+    assert_eq!(pending_first.len(), 1);
+    let cursor = Some((pending_first[0].created_at, pending_first[0].id));
+    let pending_rest = store
+        .pending_page("acme", at, cursor, 10)
+        .await
+        .expect("rest of pending");
+    assert_eq!(pending_rest.len(), 2);
+    assert!(
+        !pending_rest
+            .iter()
+            .any(|summary| summary.id == pending_first[0].id)
+    );
+}

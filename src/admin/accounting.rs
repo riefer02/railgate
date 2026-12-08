@@ -191,7 +191,7 @@ impl AdminService {
         actor: &Actor,
         command: AccountingCommand,
         ledger_retention: std::time::Duration,
-    ) -> Result<(), AdminError> {
+    ) -> Result<Value, AdminError> {
         let output = match command {
             AccountingCommand::Artifact {
                 key,
@@ -317,8 +317,7 @@ impl AdminService {
                     .await?
             }
         };
-        println!("{output}");
-        Ok(())
+        Ok(output)
     }
 
     async fn register_artifact(

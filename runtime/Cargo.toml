@@ -59,4 +59,5 @@ allow_attributes_without_reason = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+too_many_lines = "deny"
 

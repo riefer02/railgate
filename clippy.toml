@@ -4,6 +4,10 @@
 
 msrv = "1.99"
 
+# Rule 7. A function longer than this is usually several steps that have not
+# been named; an intentional exception carries `#[allow]` with a reason.
+too-many-lines-threshold = 300
+
 # Rule 21: settings are read in `src/config.rs`, never at a call site. The
 # config module (and its test bootstrap) opts back in with a reasoned allow.
 disallowed-methods = [
