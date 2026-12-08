@@ -873,38 +873,9 @@ fn is_placeholder(value: &str) -> bool {
 }
 
 fn validate(config: &Config, problems: &mut Vec<String>) {
-    if config.environment.is_production()
-        && !config
-            .database
-            .url
-            .expose()
-            .parse::<sqlx::postgres::PgConnectOptions>()
-            .is_ok_and(|options| {
-                matches!(
-                    options.get_ssl_mode(),
-                    sqlx::postgres::PgSslMode::VerifyFull
-                )
-            })
-    {
-        problems.push("production DATABASE_URL must use sslmode=verify-full".to_owned());
-    }
+    validate_transport(config, problems);
     let server = &config.server;
     let database = &config.database;
-    if let Some(url) = &database.artifact_runtime_url
-        && !url
-            .expose()
-            .parse::<sqlx::postgres::PgConnectOptions>()
-            .is_ok_and(|options| {
-                !config.environment.is_production()
-                    || matches!(
-                        options.get_ssl_mode(),
-                        sqlx::postgres::PgSslMode::VerifyFull
-                    )
-            })
-    {
-        problems.push("ARTIFACT_RUNTIME_DATABASE_URL must be a PostgreSQL URL and use sslmode=verify-full in production".to_owned());
-    }
-    let auth = &config.auth;
     let admin = &config.admin;
     let environment = &config.environment;
     let routing = &config.routing;
@@ -1056,6 +1027,46 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
         problems.push("ADMIN_TIMEOUT_SECS must be greater than zero".to_owned());
     }
 
+    validate_oauth(config, problems);
+    validate_data_audit(config, problems);
+    validate_production_and_telemetry(config, problems);
+}
+
+fn validate_transport(config: &Config, problems: &mut Vec<String>) {
+    if config.environment.is_production()
+        && !config
+            .database
+            .url
+            .expose()
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .is_ok_and(|options| {
+                matches!(
+                    options.get_ssl_mode(),
+                    sqlx::postgres::PgSslMode::VerifyFull
+                )
+            })
+    {
+        problems.push("production DATABASE_URL must use sslmode=verify-full".to_owned());
+    }
+    let database = &config.database;
+    if let Some(url) = &database.artifact_runtime_url
+        && !url
+            .expose()
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .is_ok_and(|options| {
+                !config.environment.is_production()
+                    || matches!(
+                        options.get_ssl_mode(),
+                        sqlx::postgres::PgSslMode::VerifyFull
+                    )
+            })
+    {
+        problems.push("ARTIFACT_RUNTIME_DATABASE_URL must be a PostgreSQL URL and use sslmode=verify-full in production".to_owned());
+    }
+}
+
+fn validate_oauth(config: &Config, problems: &mut Vec<String>) {
+    let environment = &config.environment;
     if let Some(oauth) = &config.oauth {
         validate_https_url("OAUTH_ISSUER", &oauth.issuer, environment, true, problems);
         validate_https_url(
@@ -1129,7 +1140,9 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
             );
         }
     }
+}
 
+fn validate_data_audit(config: &Config, problems: &mut Vec<String>) {
     if config.data_audit.enabled {
         if config.data_audit.queue_capacity == 0 {
             problems.push("DATA_AUDIT_QUEUE_CAPACITY must be at least 1".to_owned());
@@ -1148,7 +1161,14 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
             ));
         }
     }
+}
 
+fn validate_production_and_telemetry(config: &Config, problems: &mut Vec<String>) {
+    let auth = &config.auth;
+    let admin = &config.admin;
+    let environment = &config.environment;
+    let database = &config.database;
+    let routing = &config.routing;
     // Each previous pepper is one extra HMAC on the authentication path.
     if auth.previous_peppers.len() > 4 {
         problems.push("AUTH_PREVIOUS_PEPPERS may hold at most 4 entries".to_owned());
