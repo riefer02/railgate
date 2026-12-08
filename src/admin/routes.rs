@@ -1,4 +1,11 @@
-use super::*;
+use crate::routing;
+use sqlx::Row as _;
+
+use super::{
+    Actor, AdminError, AdminService, CursorKind, Page, PageRequest, RouteSpec, RouteSummary,
+    ToolPolicy, UpstreamSummary, audit, decode_cursor, encode_cursor, finish_page,
+    is_reference_violation, normalize_scopes, validate_id,
+};
 
 impl AdminService {
     /// Upstreams are declarative: re-adding one updates it. The allowlist is

@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 use crate::domain::{ActionIntent, Actor, Job, JobError, JobState, Progress};
 
+pub mod events;
+
 /// `CreateJob` in `schemas/job-api.v1.yaml`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +145,7 @@ impl JobEvidence {
     /// never the opaque checkpoint payload.
     pub fn for_progress(environment: &str, job: &Job) -> Self {
         Self::event(
-            "runtime.job.progress",
+            events::JOB_PROGRESS,
             environment,
             job,
             "progress",

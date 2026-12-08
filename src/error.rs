@@ -82,10 +82,15 @@ impl AppError {
         }
     }
 
-    pub(crate) fn not_found() -> Self {
+    pub(crate) fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
         Self::NotFound {
-            message: "no route matches this request".into(),
+            message: message.into(),
         }
+    }
+
+    /// No route matched the request path.
+    pub(crate) fn no_route() -> Self {
+        Self::not_found("no route matches this request")
     }
 
     pub fn status(&self) -> StatusCode {
@@ -343,7 +348,7 @@ mod tests {
                 "invalid_credentials",
             ),
             (AppError::Forbidden, StatusCode::FORBIDDEN, "forbidden"),
-            (AppError::not_found(), StatusCode::NOT_FOUND, "not_found"),
+            (AppError::no_route(), StatusCode::NOT_FOUND, "not_found"),
             (
                 AppError::PayloadTooLarge,
                 StatusCode::PAYLOAD_TOO_LARGE,

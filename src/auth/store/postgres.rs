@@ -501,17 +501,11 @@ fn unavailable(error: sqlx::Error) -> StoreError {
 }
 
 fn insert_error(error: sqlx::Error) -> StoreError {
-    if is_unique_violation(&error) {
+    if crate::db::is_unique_violation(&error) {
         return StoreError::DuplicateKey;
     }
 
     unavailable(error)
-}
-
-pub(crate) fn is_unique_violation(error: &sqlx::Error) -> bool {
-    error
-        .as_database_error()
-        .is_some_and(|database| database.is_unique_violation())
 }
 
 #[cfg(test)]

@@ -17,7 +17,9 @@ pub(crate) async fn protected_resource(
     OriginalUri(uri): OriginalUri,
 ) -> Result<Response, AppError> {
     let Some(oauth) = &state.oauth else {
-        return Err(AppError::not_found());
+        return Err(AppError::not_found(
+            "OAuth is not configured on this gateway",
+        ));
     };
 
     // The root form is a valid discovery fallback; a path-suffixed form must
@@ -25,7 +27,9 @@ pub(crate) async fn protected_resource(
     // another path.
     if uri.path() != "/.well-known/oauth-protected-resource" && uri.path() != oauth.metadata_path()
     {
-        return Err(AppError::not_found());
+        return Err(AppError::not_found(
+            "no OAuth metadata document matches this path",
+        ));
     }
 
     let mut response = Json(oauth.metadata()).into_response();

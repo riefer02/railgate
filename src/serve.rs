@@ -154,7 +154,7 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
             .is_some_and(|oauth| oauth.token_exchange.is_some()),
     ));
 
-    let outbox_task = tokio::spawn(admin::run_outbox(maintenance.clone()));
+    let outbox_task = tokio::spawn(admin::audit::run_outbox(maintenance.clone()));
     let artifact_task = config
         .database
         .artifact_runtime_url

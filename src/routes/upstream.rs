@@ -160,7 +160,7 @@ async fn handle(
         RouteMatch::MethodNotAllowed(allowed) => {
             return Err(AppError::MethodNotAllowed { allowed });
         }
-        RouteMatch::NotFound => return Err(AppError::not_found()),
+        RouteMatch::NotFound => return Err(AppError::no_route()),
     };
 
     let span = tracing::Span::current();

@@ -6,9 +6,18 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 
-use crate::config::DatabaseConfig;
+use crate::config::{DatabaseConfig, SecretString};
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+/// A unique-constraint race: another writer inserted the same key first.
+/// Shared so the control plane and the credential store agree on one
+/// definition instead of reaching into each other's adapter.
+pub(crate) fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|database| database.is_unique_violation())
+}
 
 pub async fn connect(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
     let options = config
@@ -32,6 +41,31 @@ pub fn maintenance_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> 
                 .expose()
                 .parse::<PgConnectOptions>()?,
         ))
+}
+
+/// A single-connection, read-only pool for the gateway's one sanctioned
+/// cross-service read (the runtime completion feed). It reuses the standard
+/// deadlines and forces read-only transactions on every connection.
+pub fn runtime_read_pool(url: &SecretString) -> Result<PgPool, sqlx::Error> {
+    Ok(PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .idle_timeout(Some(Duration::from_secs(600)))
+        .max_lifetime(Some(Duration::from_secs(1_800)))
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::raw_sql(
+                    "SET default_transaction_read_only = on; \
+                     SET statement_timeout = '15s'; \
+                     SET lock_timeout = '3s'; \
+                     SET idle_in_transaction_session_timeout = '30s'",
+                )
+                .execute(connection)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect_lazy_with(url.expose().parse()?))
 }
 
 fn pool_options(config: &DatabaseConfig) -> PgPoolOptions {

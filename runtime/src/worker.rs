@@ -12,7 +12,7 @@ use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::{
-    contract::JobEvidence,
+    contract::{JobEvidence, events},
     domain::{
         ActionId, ActionIntent, Actor, ApprovalEventKind, Decision, Job, JobError, JobState,
         Transition, approval::permits_scopes,
@@ -267,7 +267,7 @@ pub async fn process_one(
         Err(error) => return Err(error),
     }
     evidence.emit(&JobEvidence::for_job(
-        "runtime.job.started",
+        events::JOB_STARTED,
         &config.environment,
         &job,
         "started",
@@ -308,7 +308,7 @@ pub async fn process_one(
                 return Ok(true);
             }
             evidence.emit(&JobEvidence::for_approval(
-                "runtime.job.approval_consumed",
+                events::APPROVAL_CONSUMED,
                 &config.environment,
                 &job,
                 "consumed",
@@ -893,7 +893,7 @@ async fn retry_claimed(
         Err(error) => return Err(error),
     };
     evidence.emit(&JobEvidence::for_job(
-        "runtime.job.retry",
+        events::JOB_RETRY,
         &config.environment,
         &retried,
         "retrying",
@@ -937,7 +937,7 @@ async fn record_outcome(
                     }
                 };
                 evidence.emit(&JobEvidence::for_approval(
-                    "runtime.job.approval_outcome",
+                    events::APPROVAL_OUTCOME,
                     &config.environment,
                     job,
                     outcome,
@@ -1005,7 +1005,7 @@ async fn finish(
     }
 
     evidence.emit(&JobEvidence::for_job(
-        &format!("runtime.job.{outcome}"),
+        events::for_outcome(outcome),
         &config.environment,
         &finished,
         outcome,
@@ -1120,7 +1120,7 @@ pub async fn run_approval_expiry(
                     for (record, job) in batch {
                         if let Some(item) = record.items.first() {
                             evidence.emit(&JobEvidence::for_approval(
-                                "runtime.job.approval_expired",
+                                events::APPROVAL_EXPIRED,
                                 &environment,
                                 &job,
                                 "expired",

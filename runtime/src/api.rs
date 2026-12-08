@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, Claims, TokenValidator},
-    contract::{CreateJob, ErrorView, JobEvidence, JobView},
+    contract::{CreateJob, ErrorView, JobEvidence, JobView, events},
     domain::{
         Actor, ApprovalError, ApprovalMode, Decision, Idempotency, Job, NewJob, RiskClass,
         approval::{APPROVAL_POLICY_VERSION, permits_scopes},
@@ -331,7 +331,7 @@ async fn create_job(
         state
             .evidence
             .emit(&JobEvidence::for_job(
-                "runtime.job.accepted",
+                events::JOB_ACCEPTED,
                 &state.environment,
                 &job,
                 "accepted",
@@ -617,12 +617,12 @@ async fn decide_approval(
     let (outcome, event_type, counter) = match decision {
         Decision::Allow => (
             "granted",
-            "runtime.job.approval_granted",
+            events::APPROVAL_GRANTED,
             metric_names::APPROVALS_GRANTED_TOTAL,
         ),
         Decision::Deny => (
             "denied",
-            "runtime.job.approval_denied",
+            events::APPROVAL_DENIED,
             metric_names::APPROVALS_DENIED_TOTAL,
         ),
     };
@@ -690,8 +690,8 @@ async fn decide_item(
             Decision::Deny => "denied",
         };
         let event_type = match decision {
-            Decision::Allow => "runtime.job.approval_item_granted",
-            Decision::Deny => "runtime.job.approval_item_denied",
+            Decision::Allow => events::APPROVAL_ITEM_GRANTED,
+            Decision::Deny => events::APPROVAL_ITEM_DENIED,
         };
         state
             .evidence
@@ -747,7 +747,7 @@ async fn revoke_approval(
         &job,
         &record,
         "revoked",
-        "runtime.job.approval_revoked",
+        events::APPROVAL_REVOKED,
         Some(actor),
         0,
     );
@@ -848,7 +848,7 @@ async fn cancel_job(
         state
             .evidence
             .emit(&JobEvidence::for_job(
-                "runtime.job.cancelled",
+                events::JOB_CANCELLED,
                 &state.environment,
                 &job,
                 "cancelled",

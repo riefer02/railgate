@@ -6,8 +6,9 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use time::{Duration, OffsetDateTime};
 
+use crate::auth::store::KeySummary;
 use crate::{
-    admin::{Actor, AdminService, IssuedKey, KeySummary, Page, PageRequest, RouteSpec},
+    admin::{Actor, AdminService, IssuedKey, Page, PageRequest, RouteSpec},
     audit::DataAuditEntry,
     auth::{AccountStatus, KeyVerifier, store::ApiKeyStore},
     config::Config,
