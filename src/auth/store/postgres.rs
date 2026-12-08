@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, QueryBuilder, Row};
 
 use crate::auth::{
     AccountStatus, ApiKeyId, ApiKeyRecord, Client, ClientId, Credential, SecretVerifier, Tenant,
@@ -448,22 +448,28 @@ async fn queue_audit<'a>(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     intents: impl Iterator<Item = &'a AuditIntent>,
 ) -> Result<(), StoreError> {
-    for intent in intents {
-        sqlx::query(
-            "INSERT INTO audit_outbox
-                (actor, action, subject, source_ip, request_id, detail)
-             VALUES ($1, $2, $3, $4, $5, $6::jsonb)",
-        )
-        .bind(&intent.actor)
-        .bind(intent.action)
-        .bind(&intent.subject)
-        .bind(&intent.source_ip)
-        .bind(&intent.request_id)
-        .bind(intent.detail.to_string())
+    let intents: Vec<&AuditIntent> = intents.collect();
+    if intents.is_empty() {
+        return Ok(());
+    }
+
+    let mut query = QueryBuilder::new(
+        "INSERT INTO audit_outbox
+            (actor, action, subject, source_ip, request_id, detail) ",
+    );
+    query.push_values(intents, |mut row, intent| {
+        row.push_bind(&intent.actor)
+            .push_bind(intent.action)
+            .push_bind(&intent.subject)
+            .push_bind(&intent.source_ip)
+            .push_bind(&intent.request_id)
+            .push_bind(sqlx::types::Json(&intent.detail));
+    });
+    query
+        .build()
         .execute(&mut **transaction)
         .await
         .map_err(unavailable)?;
-    }
 
     Ok(())
 }
