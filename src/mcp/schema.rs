@@ -21,7 +21,7 @@ use std::{sync::Arc, time::Duration};
 
 use serde_json::Value;
 
-use crate::auth::cache::TtlCache;
+use crate::ttl_cache::TtlCache;
 
 /// Matches the tool cap the policy layer enforces; the cache must not be the
 /// smaller of the two bounds.

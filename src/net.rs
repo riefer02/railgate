@@ -1,6 +1,9 @@
 use std::net::IpAddr;
 
-use axum::http::HeaderMap;
+use axum::{
+    extract::ConnectInfo,
+    http::{HeaderMap, Request},
+};
 use ipnet::IpNet;
 
 /// Which peers are allowed to speak for the client.
@@ -75,6 +78,16 @@ impl TrustedProxies {
         }
 
         peer
+    }
+
+    /// The caller for a request, when the listener attached connect info. The
+    /// caller decides its own fallback (loopback for a rate-limit bucket,
+    /// "unknown" for an audit field).
+    pub(crate) fn client_ip_of<B>(&self, request: &Request<B>) -> Option<IpAddr> {
+        request
+            .extensions()
+            .get::<ConnectInfo<std::net::SocketAddr>>()
+            .map(|connect| self.client_ip(connect.0.ip(), request.headers()))
     }
 }
 

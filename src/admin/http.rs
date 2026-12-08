@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Json, Router,
-    extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, State},
+    extract::{FromRequest, FromRequestParts, Path, Query, Request, State},
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
@@ -211,15 +211,10 @@ async fn require_admin(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let source_ip = request
-        .extensions()
-        .get::<ConnectInfo<std::net::SocketAddr>>()
-        .map(|connect| {
-            state
-                .trusted_proxies
-                .client_ip(connect.0.ip(), request.headers())
-                .to_string()
-        });
+    let source_ip = state
+        .trusted_proxies
+        .client_ip_of(&request)
+        .map(|ip| ip.to_string());
 
     // A control-plane credential is long-lived; throttle the listener before
     // comparing tokens so a brute-force attempt is both slow and visible.

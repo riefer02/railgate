@@ -711,6 +711,61 @@ pub(crate) fn denial_body(id: Option<Value>, message: &str) -> Vec<u8> {
     rpc_error_body(-32000, id, message)
 }
 
+/// A batch-wide rejection must answer every request id, not only the call that
+/// triggered it. Returns `None` for a single request or an unparseable body,
+/// where the caller already has the right single-error body.
+pub(crate) fn batch_rejection_body(
+    body: &[u8],
+    rejected_id: Option<&Value>,
+    rejected_message: &str,
+    other_message: &str,
+    code: i64,
+) -> Option<Vec<u8>> {
+    let is_batch = body
+        .iter()
+        .find(|byte| !byte.is_ascii_whitespace())
+        .is_some_and(|byte| *byte == b'[');
+    let ids = request_ids(body)?;
+
+    if !is_batch || ids.is_empty() {
+        return None;
+    }
+
+    let responses: Vec<Value> = ids
+        .into_iter()
+        .map(|id| {
+            let message = if Some(&id) == rejected_id {
+                rejected_message
+            } else {
+                other_message
+            };
+
+            rpc_error_value(code, Some(id), message)
+        })
+        .collect();
+
+    serde_json::to_vec(&Value::Array(responses)).ok()
+}
+
+/// One denial for a single call, an array for a batch. Serialising a `Value`
+/// cannot fail in practice; fall back to a valid JSON-RPC error rather than an
+/// empty 200 body.
+pub(crate) fn denial_array_body(batch: bool, denials: &[Value]) -> Vec<u8> {
+    let body = if batch || denials.len() > 1 {
+        Value::Array(denials.to_vec())
+    } else {
+        denials
+            .first()
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+
+    serde_json::to_vec(&body).unwrap_or_else(|_| {
+        br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error"}}"#
+            .to_vec()
+    })
+}
+
 /// The spec's header/body disagreement error (`-32020`), sent as a 400 with a
 /// JSON-RPC body so a compliant client sees a protocol error, not an HTML/proxy
 /// envelope.

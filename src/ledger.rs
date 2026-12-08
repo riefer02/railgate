@@ -1051,6 +1051,19 @@ pub(crate) async fn verify_tenant(
     };
     let mut after: Option<(String, String)> = None;
 
+    // One snapshot for the whole tenant walk: the run list and every chain
+    // must agree. Opening a transaction per run made tenant verification cost
+    // one round-trip group per run, and let a concurrent write move the
+    // ground between runs.
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(LedgerError::Store)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *transaction)
+        .await
+        .map_err(LedgerError::Store)?;
+
     loop {
         let runs: Vec<(String, String)> = sqlx::query_as(
             "SELECT principal, run_id FROM run_state
@@ -1071,7 +1084,7 @@ pub(crate) async fn verify_tenant(
                 .map(|(_, run_id)| run_id.as_str()),
         )
         .bind(RUN_PAGE)
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(LedgerError::Store)?;
 
@@ -1085,12 +1098,16 @@ pub(crate) async fn verify_tenant(
 
         for (principal, run_id) in runs {
             let run = RunKey::new(tenant_id.to_owned(), principal, run_id);
-            match verify_run(pool, &run).await {
+            match verify_run_in(&mut transaction, &run).await {
                 Ok(run) => {
                     report.verified += run.verified;
 
                     if let Some(broken) = run.broken {
                         report.broken = Some(broken);
+                        transaction
+                            .rollback()
+                            .await
+                            .map_err(LedgerError::Store)?;
                         return Ok(report);
                     }
                 }
@@ -1106,6 +1123,11 @@ pub(crate) async fn verify_tenant(
             break;
         }
     }
+
+    transaction
+        .rollback()
+        .await
+        .map_err(LedgerError::Store)?;
 
     Ok(report)
 }

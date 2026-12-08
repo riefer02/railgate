@@ -19,8 +19,8 @@ use crate::domain::{
     ApprovalEvent, ApprovalEventKind, ApprovalItem, ApprovalItemDecision, ApprovalMode,
     ApprovalRecord, ApprovalRequest, ApprovalSummary, Decision, Job, JobState, NewJob, RiskClass,
 };
-use crate::store::postgres::{COLUMNS, PgJobStore, row_to_job};
-use crate::store::{Claim, StoreError};
+use crate::store::postgres::PgJobStore;
+use crate::store::{COLUMNS, Claim, StoreError, row_to_job};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApprovalStoreError {
