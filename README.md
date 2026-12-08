@@ -196,12 +196,10 @@ API behind `/agent` on the gateway. The operations listener stays private.
 See [chaos testing](docs/chaos.md) for restart and queue scenarios or the
 [staging proof](deploy/staging/README.md) for Keycloak and PostgREST.
 
-The first connector is the read-only HTTP JSON reference client in
-[`runtime/src/connector.rs`](runtime/src/connector.rs): one configured origin, an
-explicit `list`/`search`/`get` surface, bounded pages, a checkpointed cursor, and a
-dedicated read-only credential. A proprietary connector replaces it behind the same
-`Connector` contract. External calls still need the separate egress proxy, and the
-gateway is never in the worker data path. The runtime claims
+The [read-only HTTP JSON connector](runtime/src/connector.rs) supports
+`list`, `search`, and `get` against one configured origin. It uses bounded pages,
+a checkpointed cursor, and a dedicated read-only credential. The worker calls the target directly.
+Restrict its egress at the deployment boundary. The runtime claims
 jobs under a fencing lease, requeues abandoned leases, runs a bounded supervised worker
 pool with a heartbeat, enforces a per-job timeout, emits execution evidence and a job
 span with W3C trace context (OTLP when configured), and honours `Idempotency-Key`.
@@ -901,7 +899,7 @@ curl -s -X POST localhost:8080/mcp \
 
 The same request for `delete_ticket` returns a JSON-RPC denial and an audit row.
 
-Production-shaped example (requires the `OAUTH_TOKEN_ENDPOINT`/client block for the
+Example with token exchange (requires the `OAUTH_TOKEN_ENDPOINT`/client block for the
 `--audience`):
 
 ```bash
@@ -935,9 +933,6 @@ api-gateway admin route put mcp \
 - A static upstream credential store. Token exchange is the supported path; a
   service credential is a documented residual risk, not a default.
 - Drift alerts for a pinned schema.
-- A real write connector. The approval lifecycle (admission, decisions, per-item
-  decisions, revocation, expiry, outcomes, dashboard, retention, and the checkpoint) is
-  wired; the write connector itself is not (ADR 0012).
 - DLP/PII inspection of tool output.
 - Virtual MCP aggregation across multiple upstream servers.
 - Multi-tenant admin and shared deployments. v1 is one organization per deployment.

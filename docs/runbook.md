@@ -791,11 +791,11 @@ run, leave `RUNTIME_OPS_BIND` unset.
   deployment, verify IdP claims and role assignment, connector credential partitions,
   tenant-scoped administration, and archive access. The runtime has no startup check
   for a shared deployment.
-- **Approvals.** The domain/store, `0010_approvals`/`0012_approval_lifecycle`,
-  `awaiting_approval`, admission policy, pending/per-job/decision/revoke endpoints,
-  expiry sweep, append-only outcomes, dashboard, worker consumption, per-item decisions,
-  approval retention, and the connector checkpoint are in place. A real write connector
-  still needs the deployment scope policy and audit review (ADR 0012).
+- **Approvals.** The runtime records the approval and consumes the exact approved action
+  before dispatch. Configure `RUNTIME_ACTION_SCOPES` for each write type. The record-note
+  target also checks the requester's expiring record grant when the write commits. Review
+  the deployment's scope policy and audit workflow before enabling writes.
+  [Record-note setup](record-note-tool.md#set-up-the-target-and-runtime)
 - **Decision-time scope limits.** The decision API checks the approver's tenant and role.
   It can record an approval without rechecking the requester's admitted scopes. Before
   dispatch, the worker checks the approved action and current policy against the
