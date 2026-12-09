@@ -19,6 +19,12 @@ const JOBS_FAILED_TOTAL: &str = "runtime_jobs_failed_total";
 const STORE_ERRORS_TOTAL: &str = "runtime_store_errors_total";
 const LEASES_LOST_TOTAL: &str = "runtime_leases_lost_total";
 const JWKS_AGE_SECONDS: &str = "runtime_jwks_age_seconds";
+const JOBS: &str = "runtime_jobs";
+const WORKER_HEARTBEAT_AGE_SECONDS: &str = "runtime_worker_heartbeat_age_seconds";
+const APPROVALS_PENDING: &str = "runtime_approvals_pending";
+const APPROVALS_EXPIRING_WITHIN_HOUR: &str = "runtime_approvals_expiring_within_hour";
+const TENANTS_SATURATED: &str = "runtime_tenants_saturated";
+const RETRYABLE_JOBS: &str = "runtime_retryable_jobs";
 
 /// The runtime metrics document is a small text body. This is a hard ceiling so
 /// a misbehaving or compromised ops listener cannot turn one admin poll into an
@@ -43,6 +49,14 @@ pub(crate) struct RuntimeHealth {
     pub(crate) store_errors_total: Option<f64>,
     pub(crate) leases_lost_total: Option<f64>,
     pub(crate) jwks_age_seconds: Option<f64>,
+    pub(crate) queued_jobs: f64,
+    pub(crate) running_jobs: f64,
+    pub(crate) awaiting_approval_jobs: f64,
+    pub(crate) retryable_jobs: Option<f64>,
+    pub(crate) saturated_tenants: Option<f64>,
+    pub(crate) pending_approvals: Option<f64>,
+    pub(crate) expiring_approvals: Option<f64>,
+    pub(crate) heartbeat_age_seconds: Option<f64>,
 }
 
 impl RuntimeProbe {
@@ -108,12 +122,26 @@ impl RuntimeProbe {
             store_errors_total: metric(snapshot.as_ref(), STORE_ERRORS_TOTAL),
             leases_lost_total: metric(snapshot.as_ref(), LEASES_LOST_TOTAL),
             jwks_age_seconds: metric(snapshot.as_ref(), JWKS_AGE_SECONDS),
+            queued_jobs: job_gauge(snapshot.as_ref(), "queued"),
+            running_jobs: job_gauge(snapshot.as_ref(), "running"),
+            awaiting_approval_jobs: job_gauge(snapshot.as_ref(), "awaiting_approval"),
+            retryable_jobs: metric(snapshot.as_ref(), RETRYABLE_JOBS),
+            saturated_tenants: metric(snapshot.as_ref(), TENANTS_SATURATED),
+            pending_approvals: metric(snapshot.as_ref(), APPROVALS_PENDING),
+            expiring_approvals: metric(snapshot.as_ref(), APPROVALS_EXPIRING_WITHIN_HOUR),
+            heartbeat_age_seconds: metric(snapshot.as_ref(), WORKER_HEARTBEAT_AGE_SECONDS),
         }
     }
 }
 
 fn metric(snapshot: Option<&MetricsSnapshot>, name: &str) -> Option<f64> {
     snapshot.and_then(|snapshot| snapshot.value(name))
+}
+
+fn job_gauge(snapshot: Option<&MetricsSnapshot>, state: &str) -> f64 {
+    snapshot.map_or(0.0, |snapshot| {
+        snapshot.total_matching(JOBS, "state", |value| value == state)
+    })
 }
 
 async fn read_capped(mut response: reqwest::Response) -> Option<String> {

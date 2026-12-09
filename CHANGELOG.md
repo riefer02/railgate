@@ -15,7 +15,17 @@ versions follow [Semantic Versioning](https://semver.org).
   five-minute rolling window sampled every 15 seconds in-process, so a
   historical spike does not hold the page degraded forever. The traffic chart
   comes from that server-side series, and the page exposes its source, window,
-  tab status, shareable deep links, and a copy-link action.
+  tab status, shareable deep links, and a copy-link action. The runtime card
+  carries current queue depth, retrying/saturated tenants, pending and expiring
+  approvals, and worker heartbeat age; the page links to the runtime console and,
+  when `FLEET_URL` is set, the fleet dashboard.
+- Runtime operations read model at `/ops/summary`: current job counts by state,
+  oldest queued/runnable, active and saturated tenants, pending and expiring
+  approvals, and worker heartbeat. A 10-second sampler exports the same snapshot
+  as `runtime_jobs{state}`, `runtime_worker_heartbeat_age_seconds`,
+  `runtime_approvals_pending`, `runtime_approvals_expiring_within_hour`,
+  `runtime_tenants_saturated`, `runtime_active_tenants`, and
+  `runtime_retryable_jobs`. Runtime job durations now export histogram buckets.
 - Daily signed gateway call-ledger anchors and confirmed prune tombstones in a
   separate manifest, with verification of rewrites and missing runs.
 - An approval-bound record-note tool with short-lived action credentials,

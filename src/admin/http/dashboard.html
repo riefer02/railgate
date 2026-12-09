@@ -271,6 +271,8 @@
   .chart .empty[hidden] { display: none; }
 
   footer { margin-top: 1.4rem; color: var(--muted); font-size: .78rem; }
+  .footer-links { display: flex; flex-wrap: wrap; gap: 1rem; }
+  .footer-links a { font-size: .9rem; }
   .footer-actions { display: flex; gap: .6rem; align-items: center; margin-bottom: .3rem; }
   .fineprint { margin: .3rem 0 0; max-width: 72ch; }
   .inventory { margin-top: .7rem; }
@@ -388,6 +390,7 @@
       <button id="copy-link" class="ghost" disabled>Copy link</button>
       <span id="copy-status" class="muted" role="status"></span>
     </div>
+    <nav id="links" class="footer-links" aria-label="Operator links" hidden></nav>
     <p class="fineprint">
       This view is per replica: traffic and failure counters are since this process
       started. Fleet-wide rates and history live in Prometheus, where

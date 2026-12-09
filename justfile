@@ -81,10 +81,14 @@ js-generated: js-install
 js-types: js-install
     cd web && npm run types
     cargo test --locked write_typescript_bindings -- --ignored
+    cd runtime && cargo test --locked write_typescript_bindings -- --ignored
 
-# Fail when the Rust-owned health types were edited without regenerating them.
+# Fail when the Rust-owned bindings were edited without regenerating them.
 types-check:
     cargo test --locked exported_typescript_bindings_are_current
+
+runtime-types-check:
+    cd runtime && cargo test --locked exported_typescript_bindings_are_current
 
 # Browser behavior and accessibility smoke tests.
 js-e2e: js-install
@@ -148,7 +152,7 @@ deny-runtime:
     cd runtime && cargo deny --all-features --config ../deny.toml check
 
 # Runtime gate; independent of the gateway's.
-check-runtime: fmt-check-runtime architecture-runtime web-architecture js-generated clippy-runtime test-runtime deny-runtime
+check-runtime: fmt-check-runtime architecture-runtime web-architecture js-generated runtime-types-check clippy-runtime test-runtime deny-runtime
     @echo "runtime checks passed"
 
 # Both gates plus the document validators, when you want one command.

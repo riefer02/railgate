@@ -38,7 +38,9 @@ server-side adapter:
   never receives the Prometheus URL or token.
 - The adapter reuses the same expressions as the alert rules; it does not
   define a second threshold policy.
-- Grafana, when present, owns fleet history and exploration. A link is better
+- Grafana, when present, owns fleet history and exploration. The gateway renders
+  an operator link from `FLEET_URL` and links the runtime card to the runtime's
+  own ops console; it never proxies either. A link is better
   than embedding it in the admin page.
 
 The local dashboard remains the exact "what is wrong on this replica now?"

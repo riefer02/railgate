@@ -1,4 +1,5 @@
 import type { components } from "../generated/job-api";
+import type { OpsSnapshot } from "../generated/runtime/OpsSnapshot";
 import { byId, span } from "../shared/dom";
 
 type ApprovalSummary = components["schemas"]["ApprovalSummary"];
@@ -41,15 +42,19 @@ function isErrorEnvelope(
 
 async function api<T>(
   path: string,
-  options: { method?: string; body?: unknown } = {},
+  options: { method?: string; body?: unknown; auth?: boolean } = {},
 ): Promise<T> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  if (options.auth !== false) {
+    headers.authorization = `Bearer ${state.token}`;
+  }
+
   const response = await fetch(path, {
-    ...options,
+    method: options.method,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    headers: {
-      authorization: `Bearer ${state.token}`,
-      "content-type": "application/json",
-    },
+    headers,
   });
 
   if (!response.ok) {
@@ -68,6 +73,122 @@ async function api<T>(
   return response.status === 204
     ? (undefined as T)
     : ((await response.json()) as T);
+}
+
+async function loadOps(): Promise<void> {
+  const host = byId<HTMLDivElement>("queue-body");
+
+  try {
+    renderOps(host, await api<OpsSnapshot>("ops/summary", { auth: false }));
+  } catch {
+    host.replaceChildren();
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "Queue summary unavailable.";
+    host.append(empty);
+  }
+}
+
+function renderOps(host: HTMLDivElement, snapshot: OpsSnapshot): void {
+  host.replaceChildren();
+
+  const stats = document.createElement("div");
+  stats.className = "queue-stats";
+  const counts = snapshot.jobs.counts;
+
+  addStat(stats, "Queued", formatCount(counts.queued));
+  addStat(stats, "Running", formatCount(counts.running));
+  addStat(
+    stats,
+    "Awaiting approval",
+    formatCount(counts.awaiting_approval),
+    counts.awaiting_approval > 0 ? "warn" : null,
+  );
+  addStat(
+    stats,
+    "Retrying",
+    formatCount(counts.retrying),
+    counts.retrying > 0 ? "warn" : null,
+  );
+  addStat(stats, "Failed (retained)", formatCount(counts.failed));
+  addStat(stats, "Active tenants", formatCount(counts.active_tenants));
+  addStat(
+    stats,
+    "Saturated tenants",
+    formatCount(counts.saturated_tenants),
+    counts.saturated_tenants > 0 ? "critical" : null,
+  );
+  addStat(
+    stats,
+    "Pending approvals",
+    formatCount(snapshot.approvals.pending),
+    snapshot.approvals.pending > 0 ? "warn" : null,
+  );
+  addStat(
+    stats,
+    "Expiring < 1h",
+    formatCount(snapshot.approvals.expiring_within_hour),
+    snapshot.approvals.expiring_within_hour > 0 ? "critical" : null,
+  );
+  addStat(
+    stats,
+    "Oldest queued",
+    formatAge(snapshot.jobs.oldest_queued_seconds),
+  );
+  addStat(
+    stats,
+    "Oldest runnable",
+    formatAge(snapshot.jobs.oldest_runnable_seconds),
+  );
+  addStat(
+    stats,
+    "Worker heartbeat",
+    `${formatAge(snapshot.worker.heartbeat_age_seconds)}${snapshot.worker.ready ? "" : " · stale"}`,
+    snapshot.worker.ready ? null : "critical",
+  );
+
+  host.append(stats);
+
+  const note = document.createElement("p");
+  note.className = "queue-note";
+  note.textContent = snapshot.worker.ready
+    ? `Heartbeat threshold ${formatAge(snapshot.worker.stale_after_seconds)}. Counts are current rows; terminal counts are retained.`
+    : `Worker heartbeat is older than ${formatAge(snapshot.worker.stale_after_seconds)}; readiness is failing.`;
+  if (!snapshot.worker.ready) note.dataset.tone = "critical";
+  host.append(note);
+}
+
+function addStat(
+  host: HTMLElement,
+  label: string,
+  value: string,
+  tone: "warn" | "critical" | null = null,
+): void {
+  const card = document.createElement("div");
+  card.className = "queue-stat";
+  if (tone) card.dataset.tone = tone;
+
+  const name = document.createElement("span");
+  name.textContent = label;
+  const strong = document.createElement("strong");
+  strong.textContent = value;
+  card.append(name, strong);
+  host.append(card);
+}
+
+function formatCount(value: number): string {
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(
+    value,
+  );
+}
+
+function formatAge(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  const total = Math.floor(seconds);
+  if (total < 60) return `${total}s`;
+  if (total < 3_600) return `${Math.floor(total / 60)}m`;
+  if (total < 86_400) return `${Math.floor(total / 3_600)}h`;
+  return `${Math.floor(total / 86_400)}d`;
 }
 
 async function loadPending(quiet = false): Promise<boolean> {
@@ -467,6 +588,7 @@ async function submitAction(
     state.selected = null;
     state.detail = null;
     if (await loadPending(true)) {
+      void loadOps();
       show(
         kind === "revoke"
           ? "Approval revoked."
@@ -486,8 +608,14 @@ byId<HTMLButtonElement>("save").addEventListener("click", () => {
 
 byId<HTMLButtonElement>("refresh").addEventListener("click", () => {
   void loadPending();
+  void loadOps();
 });
 
 byId<HTMLInputElement>("token").addEventListener("keydown", (event) => {
   if (event.key === "Enter") byId<HTMLButtonElement>("save").click();
 });
+
+void loadOps();
+setInterval(() => {
+  if (!document.hidden) void loadOps();
+}, 10_000);

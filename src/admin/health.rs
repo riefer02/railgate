@@ -159,6 +159,16 @@ pub(crate) struct Inventory {
     pub(crate) upstreams: i64,
 }
 
+/// Operator links that leave this page. The gateway never fetches them: the
+/// runtime console is the private ops listener, and the fleet dashboard is
+/// Grafana or Prometheus per ADR 0018.
+#[derive(Clone, Debug, Default, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct Links {
+    pub(crate) runtime: Option<String>,
+    pub(crate) fleet: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct Snapshot {
@@ -171,6 +181,7 @@ pub(crate) struct Snapshot {
     pub(crate) vitals: Vitals,
     pub(crate) traffic: Traffic,
     pub(crate) inventory: Option<Inventory>,
+    pub(crate) links: Links,
 }
 
 pub(crate) struct SystemHealth {
@@ -179,6 +190,8 @@ pub(crate) struct SystemHealth {
     started_at: OffsetDateTime,
     environment: AppEnvironment,
     runtime: Option<RuntimeProbe>,
+    runtime_url: Option<String>,
+    fleet_url: Option<String>,
     traffic: Mutex<TrafficTracker>,
     inventory: Mutex<Option<(Instant, Inventory)>>,
 }
@@ -303,8 +316,10 @@ impl SystemHealth {
         started_at: OffsetDateTime,
         environment: AppEnvironment,
         runtime_ops_url: Option<String>,
+        fleet_url: Option<String>,
     ) -> Result<Self, String> {
         let runtime = runtime_ops_url
+            .clone()
             .map(RuntimeProbe::new)
             .transpose()?;
 
@@ -314,6 +329,8 @@ impl SystemHealth {
             started_at,
             environment,
             runtime,
+            runtime_url: runtime_ops_url,
+            fleet_url,
             traffic: Mutex::new(TrafficTracker::default()),
             inventory: Mutex::new(None),
         })
@@ -393,6 +410,13 @@ impl SystemHealth {
             vitals,
             traffic,
             inventory,
+            links: Links {
+                runtime: self
+                    .runtime_url
+                    .as_deref()
+                    .map(|base| format!("{}/dashboard", base.trim_end_matches('/'))),
+                fleet: self.fleet_url.clone(),
+            },
         }
     }
 
@@ -810,6 +834,32 @@ impl SystemHealth {
         ];
 
         if health.metrics_available {
+            facts.push(fact(
+                "Queue",
+                format!(
+                    "{:.0} queued · {:.0} running · {:.0} awaiting",
+                    health.queued_jobs, health.running_jobs, health.awaiting_approval_jobs
+                ),
+            ));
+            facts.push(fact(
+                "Approvals",
+                format!(
+                    "{:.0} pending · {:.0} expiring <1h",
+                    health.pending_approvals.unwrap_or(0.0),
+                    health.expiring_approvals.unwrap_or(0.0)
+                ),
+            ));
+            facts.push(fact_age("Worker heartbeat", health.heartbeat_age_seconds));
+            facts.push(fact_flag(
+                "Saturated tenants",
+                health.saturated_tenants.unwrap_or(0.0),
+                Status::Degraded,
+            ));
+            facts.push(fact_flag(
+                "Retrying jobs",
+                health.retryable_jobs.unwrap_or(0.0),
+                Status::Degraded,
+            ));
             facts.push(fact_age("Oldest queued", health.oldest_queued_seconds));
             facts.push(fact_age("Oldest runnable", health.oldest_runnable_seconds));
             facts.push(fact_count(
@@ -1062,6 +1112,17 @@ fn runtime_status(health: &RuntimeHealth) -> (Status, String) {
         .is_some_and(|seconds| seconds > 300.0)
     {
         return (Status::Degraded, "Queue is ageing".to_owned());
+    }
+
+    if health.saturated_tenants.unwrap_or(0.0) > 0.0 {
+        return (
+            Status::Degraded,
+            "Tenants are at their active-job limit".to_owned(),
+        );
+    }
+
+    if health.expiring_approvals.unwrap_or(0.0) > 0.0 {
+        return (Status::Degraded, "Approvals are expiring".to_owned());
     }
 
     if health.store_errors_total.unwrap_or(0.0) > 0.0
@@ -1362,6 +1423,14 @@ mod tests {
             store_errors_total: Some(0.0),
             leases_lost_total: Some(0.0),
             jwks_age_seconds: Some(10.0),
+            queued_jobs: 0.0,
+            running_jobs: 0.0,
+            awaiting_approval_jobs: 0.0,
+            retryable_jobs: Some(0.0),
+            saturated_tenants: Some(0.0),
+            pending_approvals: Some(0.0),
+            expiring_approvals: Some(0.0),
+            heartbeat_age_seconds: Some(1.0),
         };
         assert_eq!(runtime_status(&healthy).0, Status::Ok);
 
@@ -1377,8 +1446,38 @@ mod tests {
             store_errors_total: None,
             leases_lost_total: None,
             jwks_age_seconds: None,
+            queued_jobs: 0.0,
+            running_jobs: 0.0,
+            awaiting_approval_jobs: 0.0,
+            retryable_jobs: None,
+            saturated_tenants: None,
+            pending_approvals: None,
+            expiring_approvals: None,
+            heartbeat_age_seconds: None,
         };
         assert_eq!(runtime_status(&unreachable).0, Status::Critical);
+
+        let saturated = RuntimeHealth {
+            saturated_tenants: Some(2.0),
+            ..healthy.clone()
+        };
+        assert_eq!(runtime_status(&saturated).0, Status::Degraded);
+        assert!(
+            runtime_status(&saturated)
+                .1
+                .contains("active-job limit")
+        );
+
+        let expiring = RuntimeHealth {
+            expiring_approvals: Some(1.0),
+            ..healthy.clone()
+        };
+        assert_eq!(runtime_status(&expiring).0, Status::Degraded);
+        assert!(
+            runtime_status(&expiring)
+                .1
+                .contains("expiring")
+        );
 
         let ageing = RuntimeHealth {
             oldest_queued_seconds: Some(600.0),

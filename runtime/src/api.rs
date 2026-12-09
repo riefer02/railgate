@@ -187,6 +187,7 @@ pub fn ops_router(state: AppState) -> Router {
     Router::new()
         .route("/dashboard", get(crate::dashboard::page))
         .route("/dashboard.js", get(crate::dashboard::script))
+        .route("/ops/summary", get(crate::ops::summary))
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics_endpoint))

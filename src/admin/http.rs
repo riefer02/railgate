@@ -1033,6 +1033,7 @@ mod tests {
                 time::OffsetDateTime::now_utc(),
                 crate::config::AppEnvironment::Development,
                 None,
+                None,
             )
             .expect("system health"),
         );
@@ -1689,6 +1690,7 @@ mod scope_tests {
                 Arc::clone(&service),
                 time::OffsetDateTime::now_utc(),
                 crate::config::AppEnvironment::Development,
+                None,
                 None,
             )
             .expect("system health"),

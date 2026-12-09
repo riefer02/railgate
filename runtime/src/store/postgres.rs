@@ -12,11 +12,17 @@ use sqlx::{
 use uuid::Uuid;
 
 use super::{
-    COLUMNS, Cancellation, Claim, JobCreation, JobStore, QueueAges, StoreError, row_to_job,
+    COLUMNS, Cancellation, Claim, JobCreation, JobOpsSummary, JobStore, QueueAges, StoreError,
+    row_to_job,
 };
 use crate::domain::{Job, JobState, NewJob, Progress, Transition};
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+fn count(row: &sqlx::postgres::PgRow, name: &str) -> Result<u64, StoreError> {
+    let value: i64 = row.try_get(name)?;
+    Ok(u64::try_from(value).unwrap_or(0))
+}
 
 #[derive(Clone)]
 pub struct PgJobStore {
@@ -569,6 +575,55 @@ impl JobStore for PgJobStore {
         Ok(ages)
     }
 
+    async fn ops_summary(&self) -> Result<JobOpsSummary, StoreError> {
+        let row = sqlx::query(
+            "WITH state_counts AS (
+                SELECT state, count(*) AS n FROM jobs GROUP BY state
+             ),
+             active AS (
+                SELECT count(DISTINCT tenant_id) AS n FROM jobs
+                WHERE state IN ('queued', 'running', 'awaiting_approval')
+             ),
+             saturated AS (
+                SELECT count(*) AS n FROM (
+                    SELECT tenant_id FROM jobs WHERE state = 'running'
+                    GROUP BY tenant_id HAVING count(*) >= $1
+                ) s
+             ),
+             retrying AS (
+                SELECT count(*) AS n FROM jobs
+                WHERE state = 'queued' AND retry_at IS NOT NULL AND retry_at > now()
+             )
+             SELECT
+                COALESCE((SELECT n FROM state_counts WHERE state = 'queued'), 0) AS queued,
+                COALESCE((SELECT n FROM state_counts WHERE state = 'running'), 0) AS running,
+                COALESCE((SELECT n FROM state_counts WHERE state = 'awaiting_approval'), 0) AS awaiting_approval,
+                COALESCE((SELECT n FROM state_counts WHERE state = 'succeeded'), 0) AS succeeded,
+                COALESCE((SELECT n FROM state_counts WHERE state = 'failed'), 0) AS failed,
+                COALESCE((SELECT n FROM state_counts WHERE state = 'cancelled'), 0) AS cancelled,
+                COALESCE((SELECT n FROM state_counts WHERE state = 'expired'), 0) AS expired,
+                (SELECT n FROM active) AS active_tenants,
+                (SELECT n FROM saturated) AS saturated_tenants,
+                (SELECT n FROM retrying) AS retrying",
+        )
+        .bind(i64::from(self.tenant_running_limit))
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok(JobOpsSummary {
+            queued: count(&row, "queued")?,
+            running: count(&row, "running")?,
+            awaiting_approval: count(&row, "awaiting_approval")?,
+            succeeded: count(&row, "succeeded")?,
+            failed: count(&row, "failed")?,
+            cancelled: count(&row, "cancelled")?,
+            expired: count(&row, "expired")?,
+            retrying: count(&row, "retrying")?,
+            active_tenants: count(&row, "active_tenants")?,
+            saturated_tenants: count(&row, "saturated_tenants")?,
+        })
+    }
+
     async fn ping(&self) -> Result<(), StoreError> {
         sqlx::query_scalar::<_, i32>("SELECT 1")
             .fetch_one(&self.pool)
@@ -779,6 +834,7 @@ mod tests {
         a_cancelled_consumption_is_retained_until_reconciled,
         an_expired_lease_returns_the_job_to_the_queue,
         a_stale_lease_cannot_write_the_terminal_state,
+        ops_summary_counts_current_state_and_saturation,
     );
 
     fn new_job(tenant: &str) -> NewJob {
@@ -1674,6 +1730,16 @@ mod tests {
             "a parked job must not be claimable"
         );
 
+        let pins = approvals
+            .pending_count(now)
+            .await
+            .expect("pending count");
+        assert_eq!(pins.pending, 1, "the parked approval is pending");
+        assert_eq!(
+            pins.expiring_within_hour, 1,
+            "an approval due in exactly an hour is already expiring"
+        );
+
         let (_, resumed) = approvals
             .decide_and_resume(
                 &tenant,
@@ -1689,6 +1755,57 @@ mod tests {
             .await
             .expect("resume");
         assert_eq!(resumed.state, JobState::Queued);
+        assert_eq!(
+            approvals
+                .pending_count(now)
+                .await
+                .expect("pending count")
+                .pending,
+            0,
+            "a decision leaves the pending queue"
+        );
+    }
+
+    async fn ops_summary_counts_current_state_and_saturation(pool: PgPool) {
+        let store = PgJobStore::new(pool.clone());
+        for _ in 0..4 {
+            store
+                .create(new_job("busy"))
+                .await
+                .expect("busy job");
+        }
+        store
+            .create(new_job("idle"))
+            .await
+            .expect("idle job");
+        let cancelled = store
+            .create(new_job("other"))
+            .await
+            .expect("cancelled job");
+
+        for _ in 0..4 {
+            store
+                .claim_next("worker", std::time::Duration::from_secs(30))
+                .await
+                .expect("claim")
+                .expect("runnable job");
+        }
+        store
+            .cancel("other", cancelled.id)
+            .await
+            .expect("cancel");
+
+        let summary = store
+            .ops_summary()
+            .await
+            .expect("ops summary");
+        assert_eq!(summary.running, 4);
+        assert_eq!(summary.queued, 1, "only the idle tenant has work left");
+        assert_eq!(summary.cancelled, 1);
+        assert_eq!(summary.active_tenants, 2, "busy and idle are active");
+        assert_eq!(summary.saturated_tenants, 1, "busy tenant is at its limit");
+        assert_eq!(summary.retrying, 0);
+        assert_eq!(summary.awaiting_approval, 0);
     }
 
     async fn cancellation_wins_the_job_state_but_revocation_is_still_recorded(pool: PgPool) {

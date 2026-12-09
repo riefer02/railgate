@@ -268,6 +268,13 @@ impl ApprovalStore for UnavailableApprovalStore {
     ) -> Result<Vec<crate::domain::ApprovalSummary>, ApprovalStoreError> {
         panic!("not used")
     }
+    async fn pending_count(
+        &self,
+        _: time::OffsetDateTime,
+    ) -> Result<crate::store::approval::ApprovalOpsSummary, ApprovalStoreError> {
+        Ok(crate::store::approval::ApprovalOpsSummary::default())
+    }
+
     async fn for_job_page(
         &self,
         _: &str,

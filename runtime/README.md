@@ -57,7 +57,7 @@ read the completion feed using a separate read-only credential for accounting.
 |---|---|---|
 | `RUNTIME_DATABASE_URL` | required | The runtime database; must be `postgres://` or `postgresql://`. There is no fallback to the gateway's `DATABASE_URL`. |
 | `RUNTIME_BIND` | `127.0.0.1:8081` | Job/approval API listener |
-| `RUNTIME_OPS_BIND` | unset | Separate listener for `/health`, `/ready`, `/metrics`, and `/dashboard`; keep it off the API prefix |
+| `RUNTIME_OPS_BIND` | unset | Separate listener for `/health`, `/ready`, `/metrics`, `/ops/summary`, and `/dashboard`; keep it off the API prefix |
 | `RUNTIME_AUDIENCE` | required | Audience the access token must carry |
 | `RUNTIME_ISSUER` | required | Expected `iss` |
 | `RUNTIME_JWKS_URL` | required | `https://` or `http://` JWKS endpoint |
@@ -164,8 +164,17 @@ and results get new cursors. Events follow approval retention. Keep the archive
 consumer within that window. The feed waits for older database transactions before
 advancing past newer commits.
 
+`GET /ops/summary` on the operations listener is the queue read model: current job
+counts by state, oldest queued/runnable, active and saturated tenants, pending and
+expiring approvals, and worker heartbeat age. It is unauthenticated like the rest of
+that listener and never mutates a job. A 10-second sampler exports the same snapshot as
+`runtime_jobs{state}`, `runtime_worker_heartbeat_age_seconds`,
+`runtime_approvals_pending`, `runtime_approvals_expiring_within_hour`,
+`runtime_tenants_saturated`, `runtime_active_tenants`, and `runtime_retryable_jobs`.
+
 `GET /dashboard` on the operations listener serves a dependency-free console over the
-same JSON endpoints; `/dashboard.js` is its compiled TypeScript asset. The page keeps a
+same JSON endpoints; `/dashboard.js` is its compiled TypeScript asset. It opens with a
+live queue-and-workers panel built from `/ops/summary`. The page keeps a
 strict `script-src 'self'` policy instead of inline script. It prompts for a bearer token
 and keeps it only in page memory; it is a read model plus the decision/revoke actions, not
 a second source of truth. With
@@ -285,8 +294,9 @@ for job-bound connector tokens and refresh.
 ## Telemetry and lifecycle
 
 - `/health` is liveness; `/ready` checks the store, the worker heartbeat, and
-  that a JWKS key set has loaded; `/metrics` is Prometheus. With
-  `RUNTIME_OPS_BIND` set, these and `/dashboard` are served only on that listener.
+  that a JWKS key set has loaded; `/metrics` is Prometheus; `/ops/summary` is the
+  queue read model. With `RUNTIME_OPS_BIND` set, these and `/dashboard` are served
+  only on that listener.
 - Metric names live in `src/metric_names.rs` with the `runtime_` prefix.
 - Evidence is one raw JSON envelope per stdout line; `RUST_LOG` cannot silence
   it. When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the runtime also exports a

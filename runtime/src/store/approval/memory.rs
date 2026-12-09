@@ -447,6 +447,36 @@ impl ApprovalStore for InMemoryApprovalStore {
         Ok(pending)
     }
 
+    async fn pending_count(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<ApprovalOpsSummary, ApprovalStoreError> {
+        let soon = now + time::Duration::hours(1);
+        let approvals = self.approvals.lock().await;
+        let mut summary = ApprovalOpsSummary::default();
+
+        for record in approvals.values() {
+            if record.decision.is_some()
+                || record.request.expires_at <= now
+                || record.events.iter().any(|event| {
+                    matches!(
+                        event.kind,
+                        ApprovalEventKind::Revoked | ApprovalEventKind::Expired
+                    )
+                })
+            {
+                continue;
+            }
+
+            summary.pending += 1;
+            if record.request.expires_at <= soon {
+                summary.expiring_within_hour += 1;
+            }
+        }
+
+        Ok(summary)
+    }
+
     async fn for_job_page(
         &self,
         tenant_id: &str,

@@ -688,3 +688,43 @@ async fn approval_listings_page_on_the_created_at_id_cursor() {
             .any(|summary| summary.id == pending_first[0].id)
     );
 }
+
+#[tokio::test]
+async fn pending_count_separates_the_backlog_from_the_expiring_edge() {
+    let store = InMemoryApprovalStore::new();
+    let at = now();
+
+    for (label, created_ago, expires_in) in [
+        (
+            "soon",
+            time::Duration::minutes(1),
+            time::Duration::minutes(30),
+        ),
+        (
+            "later",
+            time::Duration::minutes(1),
+            time::Duration::hours(2),
+        ),
+        (
+            "expired",
+            time::Duration::hours(2),
+            time::Duration::minutes(-5),
+        ),
+    ] {
+        let job = Uuid::new_v4();
+        let mut new = new_approval(job, vec![action(job, 0, 10)]);
+        new.created_at = at - created_ago;
+        new.expires_at = at + expires_in;
+        store.create(new).await.expect(label);
+    }
+
+    let summary = store
+        .pending_count(at)
+        .await
+        .expect("pending count");
+    assert_eq!(summary.pending, 2, "an expired request is not pending");
+    assert_eq!(
+        summary.expiring_within_hour, 1,
+        "only the request inside the hour is expiring"
+    );
+}

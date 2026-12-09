@@ -147,6 +147,7 @@ async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_reten
             time::OffsetDateTime::now_utc(),
             crate::config::AppEnvironment::Development,
             None,
+            None,
         )
         .expect("system health"),
     );
