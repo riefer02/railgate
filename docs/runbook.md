@@ -809,25 +809,31 @@ run, leave `RUNTIME_OPS_BIND` unset.
 
 ### Runtime tenant boundary
 
-Before upgrading a runtime that uses `APP_ENV=production`, set
-`RUNTIME_ALLOWED_TENANTS` to the exact tenant claim value your IdP issues.
-Set it on every runtime replica. If the setting is missing, the runtime
-refuses to start. A valid token from an unlisted tenant returns `401` on
-the job and approval API. A fixed read connector must use a listed tenant.
+The runtime uses the signed `tenant` claim as the organization boundary for jobs,
+approvals, and their evidence. The signed `customer_id` claim identifies a data
+partition within that tenant. Give organizations that need isolation from each
+other distinct tenant IDs. Approvers can act across customers in their own tenant.
 
-Use one organization per deployment. To rehearse shared operation, configure
-a comma-separated list of tenant IDs in an isolated stack and set
-`RUNTIME_ALLOW_SHARED_DEPLOYMENT=true`. Without the acknowledgement, the
-runtime refuses to start with a list of multiple tenants.
+Before upgrading a runtime that uses `APP_ENV=production`, set
+`RUNTIME_ALLOWED_TENANTS` to the exact tenant claim value your IdP issues and roll
+out the setting on every runtime replica. A missing allowlist prevents startup.
+This gives operators control over which tenants can use a particular deployment.
+The job and approval API returns `401` for a valid token from an unlisted tenant.
+The runtime allowlist is configured separately from the gateway's tenant records.
+
+| Onboarding change | Operator action |
+| --- | --- |
+| A user or customer data partition within an admitted tenant | Assign the user's tenant, customer grant, and scopes in the IdP and authorize their records at the target. The existing allowlist entry covers that tenant's users and partitions. The note tool checks grants per record. The fixed read connector serves one configured tenant and customer partition. |
+| An organization on its own deployment | Set the deployment's allowlist to its tenant ID. This is the supported deployment model. |
+| An organization on a shared deployment | Extend the comma-separated allowlist, set `RUNTIME_ALLOW_SHARED_DEPLOYMENT=true`, and roll out the same configuration on all runtime replicas. Rehearse this in isolation before sharing a deployment. |
 
 Run [`just staging-proof`](../deploy/staging/README.md) for the fixture, then
 repeat its boundary checks with the deployment's IdP and target sandbox.
 Check how the IdP maps subjects that appear in more than one tenant. Confirm
 that a foreign tenant cannot read or cancel a job, decide its approval, see
 its approval export or event feed, or use its downstream data grants.
-Approvers can act across customers in their own tenant. Verify gateway
-administration, direct database readers, archive distribution, and target
-grant assignment separately before sharing the deployment.
+Verify gateway administration, direct database readers, archive distribution,
+and target grant assignment separately before sharing the deployment.
 
 Drain or cancel a tenant's admitted jobs before removing it from the list.
 The allowlist applies to API callers. Workers can still process already

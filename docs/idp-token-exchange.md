@@ -1,13 +1,13 @@
 # Identity-provider token exchange and refresh
 
-Status: research note for the job-scoped token contract. Revised 2026-12-02.
+Provider research recorded on 2026-12-02. The deployed credential paths are documented
+in the [runtime guide](../runtime/README.md#credential-provider).
 
-The question is narrow: if the gateway mints a delegated token for a job, can the
-runtime rely on getting a **refresh token** from the exchange so a long job can
-outlive the user's access token?
+The question was whether a generic delegated connector grant could rely on the
+IdP issuing a refresh token, so a long job could outlive the user's access token.
 
-Short answer: **not portably.** The common denominator is a short-lived access
-token, and refresh-on-exchange is provider-specific, opt-in, or absent.
+Short-lived access tokens are the common denominator. Refresh-on-exchange depends
+on the provider and client policy.
 
 ## What the providers actually do
 
@@ -30,31 +30,34 @@ Sources:
 - Microsoft, [OAuth 2.0 On-Behalf-Of flow](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow).
 - Google, Cloud OAuth / service-account impersonation docs.
 
-## What this means for the contract
+## Credential paths in Railgate
 
-None of the admission-time grant below is implemented yet: the runtime API is called
-directly today, the gateway does not mint job tokens or enforce a ceiling, and a
-configured `/agent` upstream route only proxies the call. This is the target contract
-referenced by [ADR 0008](adr/0008-agent-runtime-boundary.md).
+The gateway can exchange a caller token for a runtime-audience token on a configured
+`/agent` route. The runtime validates that token and records the admitted scopes.
+For downstream calls, the read connector uses a fixed-partition credential and
+`records.note.create` issues a short-lived token after consuming the approval.
+The note target checks the record grant when it commits the write.
+[Staging isolation proof](../deploy/staging/README.md) ·
+[Record-note credential](record-note-tool.md#set-up-the-target-and-runtime)
 
-**v1 should not depend on refresh.** The only portable contract is:
+## Proposed generic downstream exchange
+
+[ADR 0008](adr/0008-agent-runtime-boundary.md) and
+[ADR 0013](adr/0013-job-scoped-connector-credentials.md) describe a generic delegated
+connector provider. Its proposed baseline uses short-lived credentials and assumes
+the deployment may have no refresh support.
 
 - A short-lived access token, audience-scoped to the connector, with read-only
   scopes and `sub` / `act` / `tenant` / `customer_id` / `parent_request_id` /
   `run_id`.
-- The gateway mints it at admission; the runtime stores it encrypted with the job,
-  never logs or serializes it, and deletes it with job retention.
-- The token lifetime must cover the queue plus the configured job timeout. If the
-  job outlives it, the job fails with `reauthorization_required` and evidence;
-  it does not silently continue or reuse an expired credential.
-- No refresh token is stored or requested in v1.
+- If the IdP issues the token at admission, its lifetime must cover queue time
+  and execution. If the runtime holds a delegated grant, keep it encrypted or
+  opaque and expire it with the job.
+- Fail with reauthorization required when a job needs a credential after its
+  expiry. Confirm the chosen provider's token and revocation behaviour before
+  enabling it for dispatch.
 
-This is deliberately conservative: it works with Keycloak (default), Okta, the
-RFC baseline, and short read-only jobs, without a provider capability matrix in
-the hot path.
-
-**Refresh is a v2 capability.** When the target IdP is known, add it behind a
-per-deployment capability flag and record what the IdP actually issues:
+Evaluate refresh as a per-deployment capability. Record what the chosen IdP issues.
 
 - does the exchange return a refresh token, and under which client setting?
 - is the refresh token bound to the actor client, the subject session, or both?
@@ -64,7 +67,7 @@ per-deployment capability flag and record what the IdP actually issues:
 Until those answers exist, persisting a refresh handle would be a promise the
 runtime cannot keep on another IdP.
 
-## Open decisions for the first connector
+## Open decisions for generic exchange
 
 1. **Token TTL vs. queue time.** If admission mints the token, a long queue can
    expire it before a worker claims the job. Either bound the queue by the token
@@ -73,8 +76,7 @@ runtime cannot keep on another IdP.
    know it at admission. Putting `job_id` in the token needs a two-phase
    admission (reserve the id, then mint) or a second exchange. v1 can join on
    `run_id` + `parent_request_id` and add `job_id` later.
-3. **Token storage.** Encrypted column with a runtime key (`RUNTIME_CREDENTIAL_KEY`)
-   and deletion at retention, or in-memory only and jobs are not restartable
-   until claimed. The durable job contract argues for encrypted storage.
+3. **Token storage.** Decide whether the runtime retains an encrypted or opaque
+   grant or reacquires a credential at claim time.
 4. **Downscoping.** One connector audience and read-only scopes per deployment;
    never reuse the inbound gateway token.

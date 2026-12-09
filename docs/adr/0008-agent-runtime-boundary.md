@@ -11,8 +11,9 @@ request. It is deliberately small and off the execution path.
 A separate agent runtime now owns long-running work: jobs, workers, lease-based
 retries, cancellation, execution evidence, and the approval lifecycle (admission,
 decisions, per-item decisions, revocation, expiry, outcomes, retention, and the
-connector checkpoint). Job-scoped delegated tokens and gateway job-API proxying remain
-the target. The consumer question
+connector checkpoint). The gateway can proxy the job API through a configured
+upstream route. A first-class gateway admission grant and generic delegated
+connector tokens remain planned. The consumer question
 has changed from "what did this request do?" to "what did this job do, for whom, and
 under whose authority?"
 
@@ -39,7 +40,7 @@ runtime executes and proves.
 | Checkpoints (`progress`) | Never | Owns | — |
 | Execution evidence and job metrics | Correlates | Owns | — |
 | Approvals / HITL | Ceiling only | Owns | Enforces the write |
-| Customer and record authorization | Never | Never | Owns |
+| Customer and record authorization | — | Binds jobs to the caller's customer grant | Owns record authorization |
 | External egress policy | — | Routes through the proxy | Proxy owns |
 
 The table is the target ownership. v1 does not implement refresh, persisted delegated
@@ -61,18 +62,14 @@ upstream route rather than a control-plane feature. See "The runtime" below.
 
 ### The runtime
 
-v1 implements validation, the job state machine, queue, workers, leases, admission-time
-cancellation, evidence, the approval lifecycle, progress checkpoints, and the connector
-checkpoint. Token refresh, persisted delegated tokens, and direct authenticated calls to
-internal systems remain future work; the first connector defines the persisted token
-contract.
-
 - Validates the token itself. It never trusts a forwarded identity header.
 - Owns the job state machine, queue, workers, lease-based retries, cancellation,
   and durable progress checkpoints.
-- Refreshes or exchanges within the granted ceiling directly with the IdP
-  (planned; the first connector defines the persisted token contract).
-- Calls internal systems directly with the job-scoped token (planned).
+- Calls configured targets directly. The read connector uses a fixed-partition
+  credential. The record-note tool issues a job-scoped credential to a target that
+  checks the approved action and record grant. [ADR 0017](0017-record-note-tool-and-runtime-evidence.md)
+- Generic delegated grants, their persistence, and per-step refresh remain
+  planned. [ADR 0013](0013-job-scoped-connector-credentials.md)
 - Owns execution evidence and job metrics.
 - Owns approval state and workflow: admission, decision, per-item decisions, worker
   consumption, revocation, expiry, outcomes, retention, and the connector checkpoint
@@ -85,10 +82,10 @@ contract.
 
 ### External egress
 
-Workers call external APIs through a separate egress proxy that enforces an
-allow-list, DLP, and its own audit. Internal proprietary calls go direct and do
-not traverse the proxy. The egress proxy is not the gateway: ingress and egress
-have different scaling, failure, and ownership profiles.
+Workers currently call configured targets directly. Apply egress restrictions at
+the deployment boundary. In the proposed design a separate egress proxy would
+enforce an allowlist, DLP, and its own audit for external APIs, while internal
+targets would stay direct.
 
 ## Identity and lifetime
 
