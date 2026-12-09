@@ -73,7 +73,11 @@ services:
       RUNTIME_ISSUER: http://keycloak:8080/realms/railgate-proof
       RUNTIME_JWKS_URL: http://keycloak:8080/realms/railgate-proof/protocol/openid-connect/certs
       RUNTIME_AUDIENCE: runtime-api
+      RUNTIME_ALLOWED_TENANTS: staging-tenant,partner-tenant
+      RUNTIME_ALLOW_SHARED_DEPLOYMENT: 'true'
       RUNTIME_REQUIRED_SCOPES: data:read
+      RUNTIME_APPROVAL_TYPES: records.review
+      RUNTIME_ROLES_CLAIM: runtime_role
       RUNTIME_CONNECTOR_BASE_URL: http://records:3000
       RUNTIME_CONNECTOR_COLLECTION_PATH: /rpc/records_page
       RUNTIME_CONNECTOR_TENANT: staging-tenant

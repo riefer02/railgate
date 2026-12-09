@@ -72,6 +72,9 @@ versions follow [Semantic Versioning](https://semver.org).
 - Gateway and runtime signing keys expire at their configured maximum cache age.
 - Runtime job access and idempotent replay bind the effective customer grant.
   The production reference connector requires a fixed tenant/customer partition.
+- With `APP_ENV=production`, the runtime requires an explicit tenant allowlist.
+  Set `RUNTIME_ALLOWED_TENANTS` before upgrading. A list with multiple tenants
+  requires `RUNTIME_ALLOW_SHARED_DEPLOYMENT=true`.
 - Approval-gated actions dispatch individually and persist receipts before the
   job advances. Recovery honors durable results at the attempt limit. An
   unconfirmed action that requires reconciliation stops the job.

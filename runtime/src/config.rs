@@ -12,7 +12,10 @@ use std::{
     time::Duration,
 };
 
-use crate::domain::{RiskClass, job_type_is_valid};
+use crate::{
+    auth::MAX_TENANT_LEN,
+    domain::{RiskClass, job_type_is_valid},
+};
 
 pub(crate) const DEFAULT_TENANT_JOB_LIMIT: u32 = 1_000;
 pub(crate) const DEFAULT_TENANT_RUNNING_LIMIT: u32 = 4;
@@ -115,6 +118,7 @@ pub struct Config {
     pub jwks_ttl: Duration,
     pub jwks_max_age: Duration,
     pub tenant_claim: String,
+    pub allowed_tenants: Option<HashSet<String>>,
     pub customer_claim: String,
     pub parent_request_claim: String,
     pub scope_claim: String,
@@ -171,6 +175,8 @@ pub enum ConfigError {
     Missing(&'static str),
     #[error("`{0}` is invalid")]
     Invalid(&'static str),
+    #[error("multiple runtime tenants require `RUNTIME_ALLOW_SHARED_DEPLOYMENT=true`")]
+    SharedDeploymentRequiresAcknowledgement,
 }
 
 impl Config {
@@ -231,6 +237,7 @@ impl Config {
         }
 
         let tenant_claim = claim_name(&get, "RUNTIME_TENANT_CLAIM", "tenant")?;
+        let allowed_tenants = tenant_allowlist(&get, environment)?;
         let customer_claim = claim_name(&get, "RUNTIME_CUSTOMER_CLAIM", "customer_id")?;
         let parent_request_claim =
             claim_name(&get, "RUNTIME_PARENT_REQUEST_CLAIM", "parent_request_id")?;
@@ -318,6 +325,11 @@ impl Config {
         } else {
             None
         };
+        if let (Some((tenant, _)), Some(allowed)) = (&connector_partition, &allowed_tenants)
+            && !allowed.contains(tenant)
+        {
+            return Err(ConfigError::Invalid("RUNTIME_CONNECTOR_TENANT"));
+        }
 
         if environment.is_production()
             && (!jwks_url.starts_with("https://") || !issuer.starts_with("https://"))
@@ -438,6 +450,7 @@ impl Config {
             jwks_ttl,
             jwks_max_age,
             tenant_claim,
+            allowed_tenants,
             customer_claim,
             parent_request_claim,
             scope_claim,
@@ -575,6 +588,36 @@ fn claim_name(
         return Err(ConfigError::Invalid(key));
     }
     Ok(value.to_owned())
+}
+
+fn tenant_allowlist(
+    get: &impl Fn(&str) -> Option<String>,
+    environment: AppEnvironment,
+) -> Result<Option<HashSet<String>>, ConfigError> {
+    const KEY: &str = "RUNTIME_ALLOWED_TENANTS";
+    let shared = parse_or(get, "RUNTIME_ALLOW_SHARED_DEPLOYMENT", false)?;
+    let Some(raw) = get(KEY) else {
+        return if environment.is_production() || shared {
+            Err(ConfigError::Missing(KEY))
+        } else {
+            Ok(None)
+        };
+    };
+    let mut tenants = HashSet::new();
+    for tenant in raw.split(',').map(str::trim) {
+        if tenant.is_empty()
+            || tenant == "*"
+            || tenant.len() > MAX_TENANT_LEN
+            || tenant.chars().any(char::is_control)
+            || !tenants.insert(tenant.to_owned())
+        {
+            return Err(ConfigError::Invalid(KEY));
+        }
+    }
+    if tenants.len() > 1 && !shared {
+        return Err(ConfigError::SharedDeploymentRequiresAcknowledgement);
+    }
+    Ok(Some(tenants))
 }
 
 fn duration_ms(

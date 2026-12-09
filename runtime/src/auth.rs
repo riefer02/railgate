@@ -15,6 +15,8 @@ use async_trait::async_trait;
 
 use crate::domain::Actor;
 
+pub(crate) const MAX_TENANT_LEN: usize = 128;
+
 /// The identity the runtime acts for, parsed from a validated token.
 #[derive(Clone, Debug)]
 pub struct Claims {

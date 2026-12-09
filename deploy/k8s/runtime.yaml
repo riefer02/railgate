@@ -9,6 +9,8 @@ data:
   RUNTIME_AUDIENCE: runtime
   RUNTIME_ISSUER: https://issuer.example
   RUNTIME_JWKS_URL: https://issuer.example/.well-known/jwks.json
+  # Replace with the tenant claim value issued by your IdP.
+  RUNTIME_ALLOWED_TENANTS: example-tenant
   RUNTIME_APPROVER_ROLE: approver
   # Empty keeps every job ungated. Turn on only types whose actions have a
   # deployment scope policy.

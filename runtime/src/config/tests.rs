@@ -29,6 +29,7 @@ fn production() -> Vec<(&'static str, &'static str)> {
             "postgres://user:pass@localhost/runtime?sslmode=verify-full",
         ),
         ("RUNTIME_OPS_BIND", "127.0.0.1:8082"),
+        ("RUNTIME_ALLOWED_TENANTS", "tenant-a"),
         ("RUNTIME_CONNECTOR_BASE_URL", "https://api.example.com"),
         ("RUNTIME_CONNECTOR_TENANT", "tenant-a"),
         ("RUNTIME_CONNECTOR_CUSTOMER", "customer-a"),
@@ -51,6 +52,7 @@ fn a_minimal_configuration_is_accepted() {
     assert_eq!(config.clock_skew, Duration::from_secs(30));
     assert_eq!(config.jwks_ttl, Duration::from_secs(300));
     assert_eq!(config.tenant_claim, "tenant");
+    assert!(config.allowed_tenants.is_none());
     assert_eq!(config.customer_claim, "customer_id");
     assert_eq!(config.parent_request_claim, "parent_request_id");
     assert_eq!(config.scope_claim, "scope");
@@ -79,6 +81,83 @@ fn a_minimal_configuration_is_accepted() {
     assert_eq!(config.worker_stale, Duration::from_secs(600));
     assert_eq!(config.otlp_endpoint, None);
     assert!(!config.worker_id.is_empty());
+}
+
+#[test]
+fn deployed_runtime_requires_an_explicit_tenant() {
+    let mut pairs = production();
+    pairs.retain(|(key, _)| *key != "RUNTIME_ALLOWED_TENANTS");
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Missing("RUNTIME_ALLOWED_TENANTS")
+    );
+}
+
+#[test]
+fn multiple_runtime_tenants_require_explicit_acknowledgement() {
+    let mut pairs = base();
+    pairs.push(("RUNTIME_ALLOWED_TENANTS", "tenant-a, tenant-b"));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::SharedDeploymentRequiresAcknowledgement
+    );
+    pairs.push(("RUNTIME_ALLOW_SHARED_DEPLOYMENT", "false"));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::SharedDeploymentRequiresAcknowledgement
+    );
+    pairs.push(("RUNTIME_ALLOW_SHARED_DEPLOYMENT", "true"));
+    assert_eq!(
+        Config::from_source(source(&pairs))
+            .unwrap()
+            .allowed_tenants,
+        Some(HashSet::from([
+            "tenant-a".to_owned(),
+            "tenant-b".to_owned()
+        ]))
+    );
+}
+
+#[test]
+fn tenant_allowlist_rejects_invalid_entries_and_requires_exact_ids() {
+    let oversized = "t".repeat(MAX_TENANT_LEN + 1);
+    for value in [
+        "",
+        "tenant-a,",
+        "tenant-a, tenant-a",
+        "*",
+        "a\tb",
+        &oversized,
+    ] {
+        let mut pairs = base();
+        pairs.push(("RUNTIME_ALLOWED_TENANTS", value));
+        assert_eq!(
+            Config::from_source(source(&pairs)).unwrap_err(),
+            ConfigError::Invalid("RUNTIME_ALLOWED_TENANTS")
+        );
+    }
+
+    let mut pairs = production();
+    pairs.push(("RUNTIME_ALLOWED_TENANTS", "tenant-b"));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Invalid("RUNTIME_CONNECTOR_TENANT")
+    );
+}
+
+#[test]
+fn shared_deployment_flag_requires_a_valid_boolean_and_an_allowlist() {
+    let mut pairs = base();
+    pairs.push(("RUNTIME_ALLOW_SHARED_DEPLOYMENT", "yes"));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Invalid("RUNTIME_ALLOW_SHARED_DEPLOYMENT")
+    );
+    pairs.push(("RUNTIME_ALLOW_SHARED_DEPLOYMENT", "true"));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Missing("RUNTIME_ALLOWED_TENANTS")
+    );
 }
 
 #[test]

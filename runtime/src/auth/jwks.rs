@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use super::{AuthError, Claims, TokenValidator};
+use super::{AuthError, Claims, MAX_TENANT_LEN, TokenValidator};
 use crate::domain::Actor;
 
 const MAX_JWKS_BYTES: usize = 1024 * 1024;
@@ -31,7 +31,6 @@ const MAX_JWKS_BYTES: usize = 1024 * 1024;
 /// failed issuer must not be hit once per request.
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
 const MAX_SUBJECT_LEN: usize = 512;
-const MAX_TENANT_LEN: usize = 128;
 const MAX_CUSTOMER_LEN: usize = 128;
 const MAX_REQUEST_LEN: usize = 128;
 const MAX_ISSUER_LEN: usize = 512;
@@ -295,6 +294,7 @@ pub struct JwtConfig {
     pub audience: String,
     pub leeway: u64,
     pub tenant_claim: String,
+    pub allowed_tenants: Option<HashSet<String>>,
     pub customer_claim: String,
     pub parent_request_claim: String,
     pub scope_claim: String,
@@ -320,6 +320,14 @@ impl JwtValidator {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
             .ok_or(AuthError::Invalid)?;
+        if self
+            .config
+            .allowed_tenants
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&tenant_id))
+        {
+            return Err(AuthError::Invalid);
+        }
         let customer_id = match raw
             .extra
             .get(&self.config.customer_claim)
@@ -570,6 +578,7 @@ mod tests {
             audience: AUDIENCE.to_owned(),
             leeway: 30,
             tenant_claim: "tenant".to_owned(),
+            allowed_tenants: None,
             customer_claim: "customer_id".to_owned(),
             parent_request_claim: "parent_request_id".to_owned(),
             scope_claim: "scope".to_owned(),
@@ -617,6 +626,34 @@ mod tests {
                 .as_ref()
                 .map(|actor| actor.sub.as_str()),
             Some("runtime")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_signed_token_for_the_same_subject_in_an_unlisted_tenant_is_rejected() {
+        let mut config = config();
+        config.allowed_tenants = Some(HashSet::from(["acme".to_owned(), "partner".to_owned()]));
+        let validator = JwtValidator::new(config, Arc::new(StaticJwks(jwks())));
+        let mut raw = claims();
+        for tenant in ["acme", "partner"] {
+            raw["tenant"] = json!(tenant);
+            assert_eq!(
+                validator
+                    .validate(&token(&raw))
+                    .await
+                    .unwrap()
+                    .tenant_id,
+                tenant
+            );
+        }
+        raw["tenant"] = json!("unlisted");
+        raw["roles"] = json!(["approver"]);
+        assert_eq!(
+            validator
+                .validate(&token(&raw))
+                .await
+                .unwrap_err(),
+            AuthError::Invalid
         );
     }
 

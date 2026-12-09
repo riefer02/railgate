@@ -19,6 +19,9 @@ Configure the following for your cluster before applying the manifests:
 - **Identity provider.** `RUNTIME_ISSUER` and `RUNTIME_JWKS_URL` are examples. Add the
   IdP's CIDR to the runtime NetworkPolicy egress placeholder; a public issuer is not a
   pod IP. Without it `/ready` stays `503`.
+  Set `RUNTIME_ALLOWED_TENANTS` to the tenant claim value issued by that IdP before
+  promoting a runtime that enforces the allowlist.
+  [Runtime tenant boundary](../../docs/runbook.md#runtime-tenant-boundary)
 - **Upstreams.** `UPSTREAM_ALLOW_HOSTS` names internal hosts. Add an `ipBlock` rule for
   every external upstream and keep `UPSTREAM_REQUIRE_HTTPS` true.
 - **Client address.** `TRUSTED_PROXIES` must name the ingress controller's pod CIDR, or

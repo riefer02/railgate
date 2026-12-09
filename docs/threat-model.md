@@ -13,7 +13,7 @@ never reads the gateway database. It inherits these risks:
 | Risk | Control | Residual |
 |---|---|---|
 | Forged runtime token | JWKS signature/issuer/audience/expiry, configurable claims, HTTPS JWKS in production | An IdP that mints a shared audience defeats this |
-| Job access | Reads and cancellation look up the job by authenticated tenant and job ID. Within the tenant the API requires the requester with the original customer grant or an approver | Approvers can act across customers in their tenant. The IdP controls the role and tenant claims |
+| Job access | The deployed runtime admits only configured tenant claims. Reads and cancellation look up the job by authenticated tenant and job ID. Within the tenant the API requires the requester with the original customer grant or an approver | Approvers can act across customers in their tenant. The IdP controls the role and tenant claims |
 | Token/key substitution | No forwarded identity is believed; the runtime validates the token itself | `RUNTIME_JWKS_URL` over plaintext HTTP is a deployment error, not blocked outside production |
 | Unbounded work | Shared per-tenant admission and running-claim limits, body ceiling, lease and max attempts | A tenant can accumulate backlog up to its configured admission cap |
 | Evidence loss or rewrite | The runtime commits job lifecycle and approval evidence in Postgres. An operator can separately seal journal windows and compare note receipts with the target | Retention and database loss can remove unsealed events. The seal covers evidence visible at capture. Live stdout is best effort. [ADR 0017](adr/0017-record-note-tool-and-runtime-evidence.md) |
@@ -75,9 +75,10 @@ never reads the gateway database. It inherits these risks:
 - The database is on a private network and its credentials are injected from a secret store.
 - Operators are identified by named admin tokens; scopes bound what each may do, but all
   scopes are still coarse (`config:write` covers every route and upstream).
-- Operate one organization per deployment. Before sharing a deployment across
-  organizations, verify IdP tenant and approver assignments, connector partitions,
-  tenant-scoped administration, and audit archive access.
+- Operate one organization per deployment. Starting the runtime with multiple
+  allowed tenants requires an explicit acknowledgement. Before opting in, verify IdP
+  tenant and approver assignments, connector partitions, tenant-scoped administration,
+  and audit archive access. [Runtime tenant boundary](runbook.md#runtime-tenant-boundary)
 
 ## Open work
 

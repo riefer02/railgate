@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the read-only contract with Keycloak, PostgREST, and both Railgate images."""
+"""Prove read, job, approval, and tenant boundaries with Keycloak and PostgREST."""
 
 from __future__ import annotations
 
@@ -49,7 +49,10 @@ def exchange(source: str, audience: str, scopes: str) -> str:
     return value["access_token"]
 
 
-def verify_claims(token: str, customer: str, scopes: set[str], audiences: set[str]) -> str:
+def verify_claims(
+    token: str, customer: str, scopes: set[str], audiences: set[str],
+    *, tenant: str = "staging-tenant",
+) -> str:
     # Inspect claim contents. The services verify signatures on every request below.
     payload = token.split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
@@ -57,7 +60,7 @@ def verify_claims(token: str, customer: str, scopes: set[str], audiences: set[st
     assert set([aud] if isinstance(aud, str) else aud) == audiences, "unexpected token audience"
     assert set(claims["scope"].split()) == scopes, "unexpected granted scopes"
     assert claims["iss"] == ISSUER, "unexpected issuer"
-    assert claims["tenant"] == "staging-tenant", "unexpected tenant"
+    assert claims["tenant"] == tenant, "unexpected tenant"
     assert claims["customer_id"] == customer, "unexpected customer grant"
     assert claims.get("sub"), "the issuer did not include the subject"
     return claims["sub"]
@@ -93,6 +96,43 @@ def read_records(url: str, bearer: str, *, wait: bool = False) -> list[str]:
         time.sleep(0.25)
 
 
+def prove_runtime_isolation(base: str, requester: str, approver: str, partner: str) -> None:
+    fixture = {"tool": "list"}
+    job = create_job(requester, "records.review", fixture, base)
+    partner_job = create_job(partner, "records.review", fixture, base)
+    assert http("GET", f"{base}/jobs/{job}", token=approver)[0] == 200
+    for caller, foreign_job in ((partner, job), (approver, partner_job)):
+        for method in ("GET", "DELETE"):
+            assert http(method, f"{base}/jobs/{foreign_job}", token=caller)[0] == 404
+        assert http("GET", f"{base}/jobs/{foreign_job}/approvals", token=caller) == (200, [])
+    assert http("GET", f"{base}/approvals", token=requester)[0] == 403
+
+    for caller, other, own_job in ((approver, partner, job), (partner, approver, partner_job)):
+        status, pending = http("GET", f"{base}/approvals", token=caller)
+        assert status == 200 and [row["job_id"] for row in pending] == [own_job]
+        status, records = http("GET", f"{base}/approvals/export", token=caller)
+        assert status == 200 and [row["request"]["job_id"] for row in records] == [own_job]
+        approval = records[0]["request"]["id"]
+        status, _ = http("POST", f"{base}/approvals/{approval}/decision",
+                         {"decision": "deny"}, token=other)
+        assert status == 404, "a foreign approver could decide the approval"
+
+        deadline = time.monotonic() + 15
+        while True:
+            status, events = http("GET", f"{base}/approvals/events", token=caller)
+            assert status == 200
+            assert all(row["job_id"] == own_job for row in events), "foreign evidence in feed"
+            if events:
+                break
+            assert time.monotonic() < deadline, "the caller's approval evidence was not visible"
+            time.sleep(0.25)
+        if caller == approver:
+            status, _ = http("POST", f"{base}/approvals/{approval}/decision",
+                             {"decision": "deny"}, token=caller)
+            assert status == 202, "the tenant's own approver could not decide the approval"
+    print("Keycloak tenant boundaries held for jobs, approvals, and approval evidence", flush=True)
+
+
 def prove() -> None:
     compose("up", "-d", "db", "keycloak")
     wait_for(f"{IDP}/certs")
@@ -103,11 +143,19 @@ def prove() -> None:
     requested = "data:read runtime:jobs"
     first = login("customer-a", requested)
     second = login("customer-b", requested)
+    partner = login("partner-approver", requested)
+    unlisted = login("unlisted-approver", requested)
     limited = login("customer-a", "runtime:jobs")
     inbound_scopes = {"identity", "gateway-audience", "data:read", "runtime:jobs"}
     gateway_audiences = {"gateway-api", "gateway-broker"}
     subject = verify_claims(first, "customer-a", inbound_scopes, gateway_audiences)
     assert verify_claims(second, "customer-b", inbound_scopes, gateway_audiences) != subject
+    assert verify_claims(
+        partner, "customer-a", inbound_scopes, gateway_audiences, tenant="partner-tenant"
+    ) != subject
+    verify_claims(
+        unlisted, "customer-a", inbound_scopes, gateway_audiences, tenant="unlisted-tenant"
+    )
 
     scoped_records = exchange(first, "records-api", "records-audience data:read")
     assert verify_claims(
@@ -135,13 +183,16 @@ def prove() -> None:
     through_gateway = f"{GATEWAY}/restricted"
     assert read_records(through_gateway, first, wait=True) == ["record-a"]
     assert read_records(through_gateway, second) == ["record-b"]
+    assert read_records(through_gateway, partner) == ["record-partner"]
+    assert read_records(through_gateway + "?id=eq.record-partner", first) == []
+    assert read_records(through_gateway + "?id=eq.record-a", partner) == []
     assert read_records(through_gateway + "?id=eq.record-b", first) == []
     assert http("GET", through_gateway, token=limited)[0] == 403, "gateway accepted missing read scope"
-    print("Keycloak exchange and PostgREST customer isolation passed", flush=True)
+    print("Keycloak exchange and PostgREST tenant and customer isolation passed", flush=True)
 
     configure_route("runtime", "http://runtime:8081", "runtime-api",
                     "runtime-audience data:read", "/agent", ("runtime:jobs", "data:read"),
-                    ("GET", "POST"))
+                    ("GET", "POST", "DELETE"))
     base = f"{GATEWAY}/agent"
     # Wait for the gateway to install the route using a read-only readiness probe.
     deadline = time.monotonic() + 20
@@ -157,15 +208,22 @@ def prove() -> None:
     status, _ = http("POST", f"{base}/jobs",
                      {"type": "records.read", "input": {"tool": "list"}}, token=limited)
     assert status == 403, "job admission accepted missing read scope"
+    status, error = http("POST", f"{base}/jobs",
+                         {"type": "records.read", "input": {"tool": "list"}}, token=unlisted)
+    assert status == 401 and error.get("message") == "invalid token", (
+        "the runtime did not reject the unlisted tenant's token"
+    )
 
     result = run_canary(base, first, "list: 1 items across 1 page(s)")
     assert result["customer_id"] == "customer-a", "runtime canary used the wrong customer grant"
 
-    wrong_partition = create_job(second, "records.read", {"tool": "list", "limit": 5}, base)
-    rejected = wait_job(second, wrong_partition, {"succeeded", "failed"}, base=base)
-    assert rejected["state"] == "failed" and rejected["error"]["code"] == "connector_failed", rejected
-    assert "outside the connector data partition" in rejected["error"]["message"], rejected
+    for caller in (second, partner):
+        wrong_partition = create_job(caller, "records.read", {"tool": "list", "limit": 5}, base)
+        rejected = wait_job(caller, wrong_partition, {"succeeded", "failed"}, base=base)
+        assert rejected["state"] == "failed" and rejected["error"]["code"] == "connector_failed", rejected
+        assert "outside the connector data partition" in rejected["error"]["message"], rejected
     print("Gateway → runtime → PostgREST reference job and partition guard passed", flush=True)
+    prove_runtime_isolation(base, first, second, partner)
 
 
 if __name__ == "__main__":
