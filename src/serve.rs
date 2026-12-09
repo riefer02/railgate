@@ -20,6 +20,14 @@ use crate::{
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// Latency is exported as a true Prometheus histogram, not a summary: the
+/// alert rule uses `histogram_quantile` over `_bucket` series, and the admin
+/// dashboard reads the same buckets. A summary would silently leave both with
+/// no data.
+const LATENCY_BUCKETS: &[f64] = &[
+    0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
+
 pub(crate) async fn run(args: ServeArgs) -> Result<(), BoxError> {
     let config = Config::from_env()?;
 
@@ -54,7 +62,9 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
     let maintenance = db::maintenance_pool(&config.database)?;
 
     // Install the recorder before any component can set a gauge or counter.
-    let metrics = metrics_exporter_prometheus::PrometheusBuilder::new().install_recorder()?;
+    let metrics = metrics_exporter_prometheus::PrometheusBuilder::new()
+        .set_buckets(LATENCY_BUCKETS)?
+        .install_recorder()?;
 
     let verifier = Arc::new(KeyVerifier::with_previous(
         config.auth.pepper.clone(),
@@ -680,6 +690,27 @@ fn stale_after(config: &Config) -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latency_metrics_are_exported_as_histograms() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .set_buckets(LATENCY_BUCKETS)
+            .expect("latency buckets")
+            .build_recorder();
+        let handle = recorder.handle();
+
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(crate::metric_names::REQUEST_DURATION_SECONDS).record(0.012);
+        });
+
+        let rendered = handle.render();
+        let bucket = format!("{}_bucket", crate::metric_names::REQUEST_DURATION_SECONDS);
+        assert!(
+            rendered.contains(&bucket),
+            "the alert rule and dashboard need histogram buckets, not a summary"
+        );
+        assert!(rendered.contains("le=\"0.025\""));
+    }
 
     #[test]
     fn the_shutdown_budget_reserves_time_for_audit() {
