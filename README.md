@@ -10,6 +10,13 @@ proxies allowlisted traffic. The runtime owns long-running jobs, lease-based wor
 checkpointed connectors, action-bound approvals, revocations, expiry, outcomes, and
 evidence. They are separate deployables with separate databases and locks.
 
+![Two organizations each run a gateway and runtime in their own namespace on a shared cluster, with separate database pairs. One organization can move its deployment to a dedicated cluster.](docs/images/organization-deployments.png)
+
+Each organization has its own database credentials and backups. The database pairs
+can share a Postgres server. To move an organization to a dedicated cluster, operators
+can reuse the same image pair and verify its restored databases before switching traffic.
+[Deployment and recovery guidance](deploy/k8s/onboarding/README.md#operate-a-fleet-of-deployments)
+
 **See it in action:** the [fault recovery replay](https://andrewriefenstahl.com/work/railgate/)
 steps through a worker killed mid-job, a retried upstream 503, and an approval-gated
 connector call, with the captured journal and upstream evidence for each event.
