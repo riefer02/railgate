@@ -83,6 +83,9 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Fixed
 
+- Gateway latency is exported as a true Prometheus histogram with explicit
+  buckets. The alert rule and dashboard p99 now have `_bucket` series instead
+  of silently reading a summary that never produced them.
 - Kubernetes manifests now pin published gateway and runtime digests. Compose
   reports database initialization errors and allows an already initialized
   runtime database to start again.
