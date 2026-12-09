@@ -7,4 +7,4 @@ import type { Summary } from "./Summary";
 import type { Traffic } from "./Traffic";
 import type { Vitals } from "./Vitals";
 
-export type Snapshot = { generated_at: string, status: OverallStatus, replica: Replica, summary: Summary, checks: Array<Check>, vitals: Vitals, traffic: Traffic, inventory: Inventory | null, };
+export type Snapshot = { generated_at: string, source: string, status: OverallStatus, replica: Replica, summary: Summary, checks: Array<Check>, vitals: Vitals, traffic: Traffic, inventory: Inventory | null, };

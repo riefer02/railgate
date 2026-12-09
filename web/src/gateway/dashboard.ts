@@ -8,25 +8,24 @@ import {
   formatUptime,
   formatWindow,
   heroCopy,
-  rateBetween,
+  seriesRates,
   STATUS_LABEL,
+  TITLE,
   trafficStats,
   visibleChecks,
   type ChartGeometry,
-  type RatePoint,
-  type Sample,
   type Tone,
 } from "./logic";
 import type { Check } from "../generated/health/Check";
 import type { Fact } from "../generated/health/Fact";
 import type { Inventory } from "../generated/health/Inventory";
+import type { OverallStatus } from "../generated/health/OverallStatus";
 import type { Snapshot } from "../generated/health/Snapshot";
 import type { Traffic } from "../generated/health/Traffic";
 import { byId, HttpError, setText, span } from "../shared/dom";
 
 const POLL_MS = 5000;
 const STALE_MS = 15000;
-const MAX_SAMPLES = 120;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 interface Row {
@@ -47,8 +46,6 @@ interface State {
   paused: boolean;
   expanded: string | null;
   rows: Map<string, Row>;
-  samples: Sample[];
-  rates: RatePoint[];
   loadedAt: number | null;
   lastError: string | null;
   attentionSignature: string | null;
@@ -62,8 +59,6 @@ const state: State = {
   paused: false,
   expanded: null,
   rows: new Map(),
-  samples: [],
-  rates: [],
   loadedAt: null,
   lastError: null,
   attentionSignature: null,
@@ -99,6 +94,7 @@ function setBusy(busy: boolean): void {
   byId<HTMLButtonElement>("refresh").disabled = busy || !connected;
   byId<HTMLButtonElement>("pause").disabled = busy || !connected;
   byId<HTMLButtonElement>("copy").disabled = busy || !state.snapshot;
+  byId<HTMLButtonElement>("copy-link").disabled = busy || !state.snapshot;
 }
 
 function isErrorEnvelope(
@@ -203,7 +199,6 @@ async function load(): Promise<void> {
 function apply(data: Snapshot): void {
   state.snapshot = data;
   state.loadedAt = Date.now();
-  record(data);
   showConnected();
 
   renderMeta(data);
@@ -211,11 +206,17 @@ function apply(data: Snapshot): void {
   renderVitals(data.vitals);
   renderAttention(data.checks);
   renderSystems(data.checks);
+
+  const target = location.hash.slice(1);
+  if (target && state.expanded === null && state.rows.has(target)) {
+    openSystem(target, false);
+  }
+
   renderInventory(data.inventory);
   renderRuntimeHint(data.checks);
   tickFreshness();
 
-  if (state.expanded === "traffic") drawChart();
+  if (state.expanded === "traffic") drawCurrentChart();
 }
 
 function showConnected(): void {
@@ -225,8 +226,37 @@ function showConnected(): void {
   byId<HTMLElement>("systems-section").hidden = false;
 }
 
+function setTitle(status: OverallStatus | "waiting"): void {
+  document.title =
+    status === "waiting"
+      ? "System health · gateway"
+      : `${TITLE[status]} · gateway`;
+}
+
+function setFavicon(status: OverallStatus | "waiting"): void {
+  const color =
+    status === "ok"
+      ? "#067647"
+      : status === "degraded"
+        ? "#b54708"
+        : status === "critical"
+          ? "#b42318"
+          : "#475467";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" fill="${color}"/></svg>`;
+
+  let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "icon";
+    document.head.append(link);
+  }
+  link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 function renderMeta(data: Snapshot): void {
   byId<HTMLSpanElement>("environment").textContent = data.replica.environment;
+  byId<HTMLSpanElement>("source").textContent =
+    `${data.source} · ${formatWindow(data.vitals.window_seconds)}`;
   byId<HTMLSpanElement>("version").textContent = `v${data.replica.version}`;
   byId<HTMLSpanElement>("uptime").textContent =
     `up ${formatUptime(data.replica.uptime_seconds)}`;
@@ -238,6 +268,8 @@ function renderHero(data: Snapshot): void {
     data.summary.healthy + data.summary.degraded + data.summary.critical;
 
   byId<HTMLElement>("hero").dataset.status = data.status;
+  setTitle(data.status);
+  setFavicon(data.status);
   setText(byId<HTMLElement>("verdict"), copy.title);
   setText(byId<HTMLElement>("verdict-detail"), copy.detail);
   setText(
@@ -249,7 +281,10 @@ function renderHero(data: Snapshot): void {
 function renderVitals(vitals: Snapshot["vitals"]): void {
   const requests = vitals.requests || 0;
   const ratio = errorRatio(vitals);
-  const scope = formatWindow(vitals.window_seconds);
+  const scope =
+    vitals.window_seconds === null
+      ? formatWindow(null)
+      : `last ${formatWindow(vitals.window_seconds)}`;
 
   const errorsBox = byId<HTMLElement>("vital-errors-box");
   setText(
@@ -404,10 +439,11 @@ function toggleSystem(id: string): void {
 
   state.expanded = state.expanded === id ? null : id;
   refreshExpandedState();
+  syncHash(state.expanded);
 
   if (state.expanded === id) {
     focusRow(id);
-    if (id === "traffic") drawChart();
+    if (id === "traffic") drawCurrentChart();
   }
 }
 
@@ -416,13 +452,21 @@ function openSystem(id: string, scroll: boolean): void {
 
   state.expanded = id;
   refreshExpandedState();
+  syncHash(id);
   focusRow(id);
 
   if (scroll) {
     const behavior: ScrollBehavior = reduceMotion() ? "auto" : "smooth";
     state.rows.get(id)?.li.scrollIntoView({ block: "nearest", behavior });
   }
-  if (id === "traffic") drawChart();
+  if (id === "traffic") drawCurrentChart();
+}
+
+function syncHash(id: string | null): void {
+  const url = id
+    ? `${location.pathname}${location.search}#${id}`
+    : `${location.pathname}${location.search}`;
+  history.replaceState(null, "", url);
 }
 
 function focusRow(id: string): void {
@@ -463,7 +507,7 @@ function renderDetail(row: Row, check: Check): void {
 
   if (check.id === "traffic" && state.snapshot) {
     row.detail.append(trafficExtra(state.snapshot.traffic));
-    drawChart();
+    drawCurrentChart();
   }
 }
 
@@ -500,31 +544,37 @@ function trafficExtra(traffic: Traffic): HTMLElement {
   svg.setAttribute("role", "img");
   svg.setAttribute(
     "aria-label",
-    "Requests per second over the last few minutes",
+    "Requests per second over the server's five-minute window",
   );
 
   const empty = document.createElement("p");
   empty.id = "chart-empty";
   empty.className = "empty";
-  empty.textContent =
-    "Collecting samples in this browser — the chart appears after a couple of refreshes.";
+  empty.textContent = "Waiting for the first five-minute sample.";
 
   chart.append(svg, empty);
   extra.append(stats, chart);
   return extra;
 }
 
-function drawChart(): void {
+function drawCurrentChart(): void {
+  if (state.snapshot) drawChart(state.snapshot.traffic);
+}
+
+function drawChart(traffic: Traffic): void {
   const svg = byId<SVGSVGElement>("chart");
   const empty = byId<HTMLParagraphElement>("chart-empty");
-  const geometry = chartGeometry(state.rates);
+  const series = traffic.window?.series ?? [];
+  const geometry = chartGeometry(seriesRates(series));
 
   if (!geometry) {
     empty.hidden = false;
     empty.textContent =
-      state.rates.length < 2
-        ? "Collecting samples in this browser — the chart appears after a couple of refreshes."
-        : "No traffic in this window.";
+      series.length === 0
+        ? "Waiting for the first five-minute sample."
+        : series.length === 1
+          ? "Collecting the five-minute window…"
+          : "No traffic in the five-minute window.";
     svg.replaceChildren();
     return;
   }
@@ -591,22 +641,6 @@ function setAttributes(
   for (const [name, value] of Object.entries(attributes)) {
     element.setAttribute(name, value);
   }
-}
-
-function record(data: Snapshot): void {
-  const now = Date.now();
-  const previous = state.samples[state.samples.length - 1];
-
-  if (previous) {
-    const value = rateBetween(previous, data.traffic.requests_total, now);
-    if (value !== null) {
-      state.rates.push({ at: now, value });
-      if (state.rates.length > MAX_SAMPLES) state.rates.shift();
-    }
-  }
-
-  state.samples.push({ at: now, requests: data.traffic.requests_total });
-  if (state.samples.length > MAX_SAMPLES) state.samples.shift();
 }
 
 function renderInventory(inventory: Inventory | null): void {
@@ -688,8 +722,6 @@ function forget(message?: string): void {
   state.generation += 1;
   state.token = "";
   state.snapshot = null;
-  state.samples = [];
-  state.rates = [];
   state.loadedAt = null;
   state.lastError = null;
   state.expanded = null;
@@ -706,6 +738,7 @@ function forget(message?: string): void {
   byId<HTMLButtonElement>("pause").disabled = true;
   byId<HTMLButtonElement>("pause").textContent = "Pause";
   byId<HTMLButtonElement>("copy").disabled = true;
+  byId<HTMLButtonElement>("copy-link").disabled = true;
   byId<HTMLElement>("vitals").hidden = true;
   byId<HTMLElement>("systems-section").hidden = true;
   byId<HTMLElement>("attention").hidden = true;
@@ -717,10 +750,13 @@ function forget(message?: string): void {
   state.paused = false;
 
   byId<HTMLSpanElement>("environment").textContent = "—";
+  byId<HTMLSpanElement>("source").textContent = "local";
   byId<HTMLSpanElement>("version").textContent = "version —";
   byId<HTMLSpanElement>("uptime").textContent = "uptime —";
   byId<HTMLSpanElement>("systems-count").textContent = "";
   byId<HTMLElement>("hero").dataset.status = "waiting";
+  setTitle("waiting");
+  setFavicon("waiting");
   byId<HTMLElement>("verdict").textContent = message
     ? "Token not accepted"
     : "Connect to this replica";
@@ -759,6 +795,22 @@ async function copySnapshot(): Promise<void> {
     status.textContent = "Copied.";
   } catch {
     status.textContent = "Copy failed — open /v1/system/health directly.";
+  }
+
+  setTimeout(() => {
+    status.textContent = "";
+  }, 2500);
+}
+
+async function copyLink(): Promise<void> {
+  const status = byId<HTMLSpanElement>("copy-status");
+  status.textContent = "";
+
+  try {
+    await writeClipboard(location.href);
+    status.textContent = "Link copied.";
+  } catch {
+    status.textContent = "Copy failed — copy the address bar.";
   }
 
   setTimeout(() => {
@@ -818,8 +870,6 @@ byId<HTMLButtonElement>("pause").addEventListener("click", () => {
     return;
   }
 
-  // The gap while paused is not traffic; start the rate window over.
-  state.samples = [];
   void load();
 });
 
@@ -829,6 +879,20 @@ byId<HTMLButtonElement>("forget").addEventListener("click", () => {
 
 byId<HTMLButtonElement>("copy").addEventListener("click", () => {
   void copySnapshot();
+});
+
+byId<HTMLButtonElement>("copy-link").addEventListener("click", () => {
+  void copyLink();
+});
+
+window.addEventListener("hashchange", () => {
+  const id = location.hash.slice(1);
+  if (!id) {
+    state.expanded = null;
+    refreshExpandedState();
+    return;
+  }
+  if (state.rows.has(id)) openSystem(id, false);
 });
 
 document.addEventListener("visibilitychange", () => {

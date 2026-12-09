@@ -93,7 +93,10 @@ scrapes `/metrics` with a token; the runtime's `/metrics` is unauthenticated and
 must be exposed only on the monitoring network or behind a policy.
 
 The admin dashboard at `/dashboard` is a per-replica read model, not a metrics
-store. Its runtime card reads `runtime_ready`, the queue-age gauges, the job,
+store. A bounded in-process sampler keeps its five-minute traffic window warm
+every 15 seconds, and the snapshot labels its `source` as `local` until a
+Prometheus adapter is introduced ([ADR 0018](adr/0018-fleet-metrics.md)). Its
+runtime card reads `runtime_ready`, the queue-age gauges, the job,
 store and lease failure counters, and the JWKS age from the runtime's operations
 listener when `RUNTIME_OPS_URL` is set. Those names are a small cross-service
 compatibility surface: rename one in `runtime/src/metric_names.rs` and update

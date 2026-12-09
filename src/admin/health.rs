@@ -97,11 +97,21 @@ pub(crate) struct Summary {
 
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct TrafficPoint {
+    pub(crate) seconds_ago: u64,
+    pub(crate) seconds: u64,
+    pub(crate) requests: f64,
+    pub(crate) server_errors: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct TrafficWindow {
     pub(crate) seconds: u64,
     pub(crate) requests: f64,
     pub(crate) server_errors: f64,
     pub(crate) p99_ms: Option<f64>,
+    pub(crate) series: Vec<TrafficPoint>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -153,6 +163,7 @@ pub(crate) struct Inventory {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct Snapshot {
     pub(crate) generated_at: String,
+    pub(crate) source: &'static str,
     pub(crate) status: OverallStatus,
     pub(crate) replica: Replica,
     pub(crate) summary: Summary,
@@ -173,6 +184,7 @@ pub(crate) struct SystemHealth {
 }
 
 const TRAFFIC_WINDOW: Duration = Duration::from_secs(300);
+const TRAFFIC_MAX_SAMPLES: usize = 32;
 
 /// A small, process-local sample of the cumulative request and histogram
 /// counters. It exists so the dashboard can answer "what happened in the last
@@ -212,10 +224,22 @@ impl TrafficTracker {
             self.samples.pop_front();
         }
 
+        while self.samples.len() > TRAFFIC_MAX_SAMPLES {
+            self.samples.pop_front();
+        }
+
+        self.window(now)
+    }
+
+    fn window(&self, now: Instant) -> Option<TrafficWindow> {
         let front = self.samples.front()?;
         let back = self.samples.back()?;
 
         if self.samples.len() < 2 || back.at <= front.at {
+            return None;
+        }
+
+        if now.saturating_duration_since(front.at) > TRAFFIC_WINDOW {
             return None;
         }
 
@@ -226,29 +250,50 @@ impl TrafficTracker {
             .max(1);
         let requests = (back.requests - front.requests).max(0.0);
         let server_errors = (back.server_errors - front.server_errors).max(0.0);
+        let p99_ms = quantile_from_buckets(&delta_buckets(&front.buckets, &back.buckets), 0.99)
+            .map(|seconds| seconds * 1000.0);
 
-        let buckets: Vec<(f64, f64)> = back
-            .buckets
-            .iter()
-            .map(|(bound, count)| {
-                let previous = front
-                    .buckets
-                    .iter()
-                    .find(|(previous_bound, _)| previous_bound == bound)
-                    .map_or(0.0, |(_, previous)| *previous);
-                (*bound, (count - previous).max(0.0))
+        let samples: Vec<&TrafficSample> = self.samples.iter().collect();
+        let series = samples
+            .windows(2)
+            .map(|pair| {
+                let earlier = pair[0];
+                let later = pair[1];
+                TrafficPoint {
+                    seconds_ago: now
+                        .saturating_duration_since(later.at)
+                        .as_secs(),
+                    seconds: later
+                        .at
+                        .duration_since(earlier.at)
+                        .as_secs()
+                        .max(1),
+                    requests: (later.requests - earlier.requests).max(0.0),
+                    server_errors: (later.server_errors - earlier.server_errors).max(0.0),
+                }
             })
             .collect();
-
-        let p99_ms = quantile_from_buckets(&buckets, 0.99).map(|seconds| seconds * 1000.0);
 
         Some(TrafficWindow {
             seconds,
             requests,
             server_errors,
             p99_ms,
+            series,
         })
     }
+}
+
+fn delta_buckets(front: &[(f64, f64)], back: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    back.iter()
+        .map(|(bound, count)| {
+            let previous = front
+                .iter()
+                .find(|(previous_bound, _)| previous_bound == bound)
+                .map_or(0.0, |(_, previous)| *previous);
+            (*bound, (count - previous).max(0.0))
+        })
+        .collect()
 }
 
 impl SystemHealth {
@@ -289,12 +334,11 @@ impl SystemHealth {
         };
 
         let mut traffic = traffic_view(&metrics);
-        let bucket = format!("{}_bucket", metric_names::REQUEST_DURATION_SECONDS);
         traffic.window = self
             .traffic
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .observe(Instant::now(), &traffic, metrics.buckets(&bucket));
+            .window(Instant::now());
 
         let (requests, server_errors, p99_ms, window_seconds) = match traffic.window.as_ref() {
             Some(window) => (
@@ -330,6 +374,7 @@ impl SystemHealth {
 
         Snapshot {
             generated_at: now.format(&Rfc3339).unwrap_or_default(),
+            source: "local",
             status: summary_status(&checks),
             replica: Replica {
                 service: "railgate-gateway",
@@ -349,6 +394,20 @@ impl SystemHealth {
             traffic,
             inventory,
         }
+    }
+
+    /// One sampler tick. The background task owns the cadence; admin requests
+    /// only read the resulting window, so polling the page does not change the
+    /// measurement interval.
+    pub(crate) fn sample_traffic(&self) {
+        let metrics = MetricsSnapshot::parse(&self.state.metrics.render());
+        let traffic = traffic_view(&metrics);
+        let bucket = format!("{}_bucket", metric_names::REQUEST_DURATION_SECONDS);
+
+        self.traffic
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .observe(Instant::now(), &traffic, metrics.buckets(&bucket));
     }
 
     async fn inventory(&self, readiness: &ReadinessStatus) -> Option<Inventory> {
@@ -951,7 +1010,7 @@ fn traffic_check(traffic: &Traffic) -> Check {
         status,
         summary,
         note: Some(
-            "The summary is a rolling window sampled while this page is open; detail counters are since start. Alerts use Prometheus rollups."
+            "The summary is a five-minute rolling window sampled every 15 seconds; detail counters are since start. Alerts use Prometheus rollups."
                 .to_owned(),
         ),
         facts,
@@ -1259,6 +1318,7 @@ mod tests {
                 requests: 100.0,
                 server_errors: 3.0,
                 p99_ms: Some(1.0),
+                series: Vec::new(),
             }),
             ..Traffic::default()
         };

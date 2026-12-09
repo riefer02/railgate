@@ -573,9 +573,9 @@ route table, authentication, upstreams, audit/ledger, traffic, and (when
 explanation; the traffic row adds a browser-sampled requests/sec chart, and inventory sits
 behind a collapsed disclosure. A failure is therefore visible without reading a metric
 dump, and detail is available without permanently adding it to the page. The traffic
-verdict is a five-minute rolling window sampled while the page is open; detail counters are
-per replica and since that replica started. Fleet-wide rates and history remain Prometheus'
-job. The JSON snapshot is also scriptable:
+verdict is a five-minute rolling window sampled every 15 seconds in-process; detail
+counters are per replica and since that replica started. Fleet-wide rates and history
+remain Prometheus' job. The JSON snapshot is also scriptable:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" localhost:9090/v1/system/health | jq .status

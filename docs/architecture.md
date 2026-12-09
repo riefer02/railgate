@@ -334,6 +334,7 @@ make them wrong:
 - 0015 release and recovery (image provenance, rollback, retention)
 - 0016 output quality and accounting (sampling, human review, invoices, artifact accounting)
 - 0017 record-note dispatch, target receipts, and independent runtime evidence
+- 0018 fleet metrics use Prometheus, not a bespoke aggregator
 
 Cross-service correlation and the evidence envelope are specified in
 [observability-evidence.md](observability-evidence.md).

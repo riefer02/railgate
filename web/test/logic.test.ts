@@ -12,6 +12,7 @@ import {
   formatWindow,
   heroCopy,
   rateBetween,
+  seriesRates,
   trafficStats,
   visibleChecks,
 } from "../src/gateway/logic";
@@ -182,6 +183,17 @@ describe("traffic samples", () => {
   it("refuses a counter reset or a non-advancing clock", () => {
     expect(rateBetween({ at: 1_000, requests: 30 }, 10, 6_000)).toBeNull();
     expect(rateBetween({ at: 1_000, requests: 10 }, 30, 1_000)).toBeNull();
+  });
+});
+
+describe("server traffic series", () => {
+  it("turns interval counts into requests per second", () => {
+    const rates = seriesRates([
+      { seconds_ago: 20, seconds: 10, requests: 5, server_errors: 0 },
+      { seconds_ago: 10, seconds: 10, requests: 20, server_errors: 1 },
+    ]);
+
+    expect(rates.map((point) => point.value)).toEqual([0.5, 2]);
   });
 });
 

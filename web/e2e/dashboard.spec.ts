@@ -35,6 +35,7 @@ const healthyChecks: Check[] = [
 function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
   return {
     generated_at: new Date().toISOString(),
+    source: "local",
     status: "ok",
     replica: {
       service: "railgate-gateway",
@@ -92,6 +93,42 @@ const critical = snapshot({
   ],
 });
 
+const withTraffic = snapshot({
+  vitals: {
+    requests: 120,
+    server_errors: 1,
+    p99_ms: 12,
+    open_circuits: 0,
+    window_seconds: 300,
+  },
+  traffic: {
+    ...snapshot().traffic,
+    requests_total: 120,
+    server_errors_total: 1,
+    window: {
+      seconds: 300,
+      requests: 120,
+      server_errors: 1,
+      p99_ms: 12,
+      series: [
+        { seconds_ago: 290, seconds: 15, requests: 10, server_errors: 0 },
+        { seconds_ago: 275, seconds: 15, requests: 20, server_errors: 1 },
+      ],
+    },
+  },
+  checks: [
+    ...healthyChecks.slice(0, 6),
+    {
+      ...check("traffic", "Traffic", "ok", "0.83% 5xx over the last 5m"),
+      facts: [
+        { label: "Requests", value: "120", tone: null },
+        { label: "Scope", value: "last 5m", tone: null },
+      ],
+    },
+    check("runtime", "Runtime", "disabled", "Not configured"),
+  ],
+});
+
 async function mockHealth(
   page: Page,
   body: Snapshot,
@@ -118,26 +155,47 @@ test("healthy snapshot is quiet, scannable, and expandable", async ({
   await mockHealth(page, snapshot());
   await connect(page);
 
+  await expect(page).toHaveTitle("All systems healthy · gateway");
   await expect(
     page.getByRole("heading", { level: 1, name: "All systems healthy" }),
   ).toBeVisible();
   await expect(page.locator(".system")).toHaveCount(7);
   await expect(page.locator("#vital-errors-note")).toHaveText("no traffic yet");
+  await expect(page.locator("#source")).toHaveText("local · since start");
 
   await page.getByRole("button", { name: "Database ready Healthy" }).click();
   await expect(page.locator("#detail-database")).toBeVisible();
   await expect(page.locator("#detail-database")).toContainText("Connections");
+  await expect(page).toHaveURL(/#database$/);
+
+  await page.getByRole("button", { name: "Database ready Healthy" }).click();
+  await expect(page).not.toHaveURL(/#database$/);
 
   await page
     .getByRole("button", { name: "Traffic No requests yet Healthy" })
     .click();
   await expect(page.locator("#detail-traffic")).toContainText("Requests");
   await expect(page.locator("#detail-traffic")).toContainText(
-    "Collecting samples",
+    "Waiting for the first five-minute sample.",
   );
 
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations).toEqual([]);
+});
+
+test("the server five-minute series feeds the traffic chart", async ({
+  page,
+}) => {
+  await mockHealth(page, withTraffic);
+  await connect(page);
+
+  await expect(page.locator("#source")).toHaveText("local · 5m");
+  await expect(page.locator("#vital-errors")).toHaveText("0.83%");
+  await expect(page.locator("#vital-errors-note")).toHaveText("last 5m");
+
+  await page.getByRole("button", { name: /Traffic/ }).click();
+  await expect(page.locator("#chart .line")).toHaveCount(1);
+  await expect(page.locator("#chart-empty")).toBeHidden();
 });
 
 test("a failing check is surfaced once and opens on demand", async ({
@@ -146,6 +204,7 @@ test("a failing check is surfaced once and opens on demand", async ({
   await mockHealth(page, critical);
   await connect(page);
 
+  await expect(page).toHaveTitle("System unhealthy · gateway");
   await expect(
     page.getByRole("heading", { level: 1, name: "System unhealthy" }),
   ).toBeVisible();

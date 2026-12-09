@@ -397,6 +397,7 @@ async fn start_admin(
         config.environment,
         config.admin.runtime_ops_url.clone(),
     )?);
+    let sampler = Arc::clone(&system);
     let app = admin::http::router(
         service,
         system,
@@ -416,19 +417,32 @@ async fn start_admin(
     let header_read_timeout = config.server.header_read_timeout;
 
     let task = tokio::spawn(async move {
-        run_server(
-            listener,
-            app,
-            header_read_timeout,
-            // The control plane is an internal listener; keep its footprint small.
-            64,
-            std::time::Duration::from_secs(5),
-            async move {
-                let _ = shutdown_rx.await;
-            },
-        )
-        .await
-        .map(|_| ())
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        // The first interval tick is immediate, so the sampler seeds one
+        // sample right away and the five-minute window becomes available on
+        // the next tick. The tracker bounds both time and sample count, and
+        // this future stops with the admin listener.
+        tokio::select! {
+            result = run_server(
+                listener,
+                app,
+                header_read_timeout,
+                // The control plane is an internal listener; keep its footprint small.
+                64,
+                std::time::Duration::from_secs(5),
+                async move {
+                    let _ = shutdown_rx.await;
+                },
+            ) => result.map(|_| ()),
+            _ = async move {
+                loop {
+                    interval.tick().await;
+                    sampler.sample_traffic();
+                }
+            } => Ok(()),
+        }
     });
 
     Ok(Some(AdminServer { task, shutdown }))

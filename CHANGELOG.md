@@ -12,8 +12,10 @@ versions follow [Semantic Versioning](https://semver.org).
   compact expandable row for readiness, the database, the route table,
   authentication, upstream circuits, audit/ledger, traffic, and an optional
   runtime configured with `RUNTIME_OPS_URL`. The traffic verdict uses a
-  five-minute rolling window sampled while the page is open, so a historical
-  spike does not hold the page degraded forever.
+  five-minute rolling window sampled every 15 seconds in-process, so a
+  historical spike does not hold the page degraded forever. The traffic chart
+  comes from that server-side series, and the page exposes its source, window,
+  tab status, shareable deep links, and a copy-link action.
 - Daily signed gateway call-ledger anchors and confirmed prune tombstones in a
   separate manifest, with verification of rewrites and missing runs.
 - An approval-bound record-note tool with short-lived action credentials,
