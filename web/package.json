@@ -1,0 +1,38 @@
+{
+  "name": "railgate-admin-web",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "types": "node scripts/generate-types.ts",
+    "check:generated": "node scripts/build.ts --check",
+    "check:types": "node scripts/generate-types.ts --check",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run check:types && npm run check:generated"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@types/jsdom": "30.0.0",
+    "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "jiti": "2.7.0",
+    "jsdom": "29.1.1",
+    "openapi-typescript": "7.13.0",
+    "prettier": "3.10.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}

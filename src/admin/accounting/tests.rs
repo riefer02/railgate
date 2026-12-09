@@ -139,8 +139,20 @@ async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_reten
         .await
         .unwrap();
 
+    let service = Arc::new(service);
+    let system = Arc::new(
+        crate::admin::health::SystemHealth::new(
+            crate::testing::empty_state(),
+            Arc::clone(&service),
+            time::OffsetDateTime::now_utc(),
+            crate::config::AppEnvironment::Development,
+            None,
+        )
+        .expect("system health"),
+    );
     let app = super::super::http::router(
-        Arc::new(service),
+        service,
+        system,
         Arc::new(vec![crate::config::AdminToken {
             name: "auditor".to_owned(),
             token: crate::config::SecretString::new("auditor-token-0123"),

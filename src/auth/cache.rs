@@ -138,6 +138,13 @@ impl ApiKeyStore for CachedApiKeyStore {
         Ok(credential)
     }
 
+    async fn count_active(&self) -> Result<i64, StoreError> {
+        // A count is a control-plane read, not a credential lookup; the cache
+        // cannot answer it without duplicating the store's definition of
+        // "active".
+        self.inner.count_active().await
+    }
+
     async fn account_status(
         &self,
         tenant_id: &str,

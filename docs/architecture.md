@@ -79,6 +79,22 @@ revocation/expiry/outcome events, per-item manifest decisions, and the worker co
 the approved action under its lease before executing. A connector can return
 `NeedsApproval`; the worker parks the job and resumes with the consumed actions.
 
+## Browser assets
+
+Every compiled browser page is TypeScript in [`web/src`](../web/src): the gateway system
+health dashboard, the quality review, and the runtime approval console. The build,
+type-generation, ESLint, and test-server tooling under [`web/`](../web) is TypeScript as
+well; Node 22.18+ strips the types when it runs. `just js-build` bundles each entry into a
+checked-in IIFE in the gateway or runtime tree, and the Rust binaries embed those outputs
+with `include_str!`. The Docker build still needs no Node.
+
+The API shapes are generated, never repeated. The runtime console imports the types
+generated from [`schemas/job-api.v1.yaml`](../schemas/job-api.v1.yaml); the admin DTOs are
+exported from the Rust types with `ts-rs`. `just js-types` regenerates both, and
+`just types-check` rejects stale bindings. [`scripts/check-web.sh`](../scripts/check-web.sh)
+rejects hand-written `.js` in shipped trees, inline `<script>` in compiled pages, and Node
+imports in browser source.
+
 ## Module map and dependency direction
 
 Solid arrows are compile-time dependencies; there are no cycles in production code.

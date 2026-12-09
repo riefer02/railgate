@@ -10,6 +10,7 @@ pub(super) mod output;
 mod tests;
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Verdict {
     Pass,
@@ -115,8 +116,11 @@ impl AdminService {
                 QualityRequest::Queue { tenant, day } => {
                     // The CLI prints one window; the HTTP API accepts
                     // `limit`/`offset` for the rest.
-                    self.quality_queue(&tenant, &day, 1_000, 0)
-                        .await?
+                    serde_json::to_value(
+                        self.quality_queue(&tenant, &day, 1_000, 0)
+                            .await?,
+                    )
+                    .map_err(|_| AdminError::Unavailable)?
                 }
                 QualityRequest::Review {
                     tenant,
@@ -153,9 +157,26 @@ impl AdminService {
     }
 }
 
+/// One row of the review queue. The SQL projection is deserialized into this
+/// type so the browser contract can be generated from Rust instead of being
+/// repeated by hand in TypeScript.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct QualityAssignment {
+    pub(crate) artifact_id: String,
+    pub(crate) external_ref: Option<String>,
+    pub(crate) kind: String,
+    pub(crate) priority_slice: bool,
+    pub(crate) random_slice: bool,
+    pub(crate) rules_verdict: String,
+    pub(crate) rules_reason: String,
+    pub(crate) evidence_refs: Vec<String>,
+}
+
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
-pub(super) struct ReviewDecision {
+pub(crate) struct ReviewDecision {
     pub(super) tenant: String,
     pub(super) day: String,
     pub(super) artifact: String,
@@ -175,8 +196,8 @@ impl AdminService {
         day: &str,
         limit: u32,
         offset: u32,
-    ) -> Result<Value, AdminError> {
-        sqlx::query_scalar(
+    ) -> Result<Vec<QualityAssignment>, AdminError> {
+        let value: Value = sqlx::query_scalar(
             "SELECT coalesce(jsonb_agg(q.item ORDER BY q.priority_slice DESC, q.artifact_id), '[]'::jsonb)
              FROM (
                  SELECT jsonb_build_object('artifact_id', s.artifact_id,
@@ -203,7 +224,9 @@ impl AdminService {
         .bind(i64::from(offset))
         .fetch_one(&self.pool)
         .await
-        .map_err(AdminError::Store)
+        .map_err(AdminError::Store)?;
+
+        serde_json::from_value(value).map_err(|_| AdminError::Unavailable)
     }
 
     pub(super) async fn quality_review(

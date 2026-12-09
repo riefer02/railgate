@@ -132,6 +132,87 @@ pub(crate) enum ReadinessFailure {
     Cached,
 }
 
+/// The database probe on its own, separated from the route-table and JWKS
+/// conditions that also make a replica unready. The admin dashboard shows this
+/// independently so "Postgres is down" is distinguishable from "the route
+/// table has not reloaded".
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DatabaseStatus {
+    Ready,
+    Timeout,
+    Unavailable,
+    /// A probe was already in flight and no cached answer existed.
+    ProbeInFlight,
+}
+
+impl DatabaseStatus {
+    pub(crate) fn is_ready(self) -> bool {
+        matches!(self, Self::Ready)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Timeout => "probe timed out",
+            Self::Unavailable => "unreachable",
+            Self::ProbeInFlight => "probe in flight",
+        }
+    }
+
+    fn failure_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Ready => None,
+            Self::Timeout => Some("the database probe timed out"),
+            Self::Unavailable => Some("the database probe did not succeed"),
+            Self::ProbeInFlight => {
+                Some("a database probe is in flight and no cached answer is available")
+            }
+        }
+    }
+}
+
+/// The same decision `/ready` makes, with the evidence the admin dashboard
+/// needs to explain it. Kept in one place so a new readiness condition cannot
+/// be added to the probe and missed by the operator view.
+#[derive(Clone, Debug)]
+pub(crate) struct ReadinessStatus {
+    pub(crate) ready: bool,
+    pub(crate) reason: Option<String>,
+    pub(crate) database: DatabaseStatus,
+}
+
+impl AppState {
+    pub(crate) async fn readiness_status(&self) -> ReadinessStatus {
+        let database = match self.readiness.check(&self.db).await {
+            Ok(()) => DatabaseStatus::Ready,
+            Err(ReadinessFailure::Timeout) => DatabaseStatus::Timeout,
+            Err(ReadinessFailure::Unavailable) => DatabaseStatus::Unavailable,
+            Err(ReadinessFailure::Cached) => DatabaseStatus::ProbeInFlight,
+        };
+
+        let reason = if self.routes.is_config_invalid() {
+            Some("the route table was rejected by the compiler".to_owned())
+        } else if self.routes.is_stale() {
+            Some("the route table has not refreshed within its staleness window".to_owned())
+        } else if let Some(oauth) = self.oauth.as_ref()
+            && oauth.requires_jwks_for_readiness()
+            && !oauth.jwks_ready()
+        {
+            Some("no OAuth signing keys are cached".to_owned())
+        } else {
+            database
+                .failure_reason()
+                .map(str::to_owned)
+        };
+
+        ReadinessStatus {
+            ready: reason.is_none(),
+            reason,
+            database,
+        }
+    }
+}
+
 /// A failed check is tolerated while the last success is within the grace
 /// window. A success is always ready; a failure with no recorded success is
 /// not.

@@ -7,6 +7,13 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- A system health dashboard on the admin listener (`/dashboard`) backed by
+  `GET /v1/system/health`: one verdict, an attention list, four vitals, and a
+  compact expandable row for readiness, the database, the route table,
+  authentication, upstream circuits, audit/ledger, traffic, and an optional
+  runtime configured with `RUNTIME_OPS_URL`. The traffic verdict uses a
+  five-minute rolling window sampled while the page is open, so a historical
+  spike does not hold the page degraded forever.
 - Daily signed gateway call-ledger anchors and confirmed prune tombstones in a
   separate manifest, with verification of rewrites and missing runs.
 - An approval-bound record-note tool with short-lived action credentials,
@@ -41,6 +48,17 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Every browser page and all `web/` tooling — build, type generation, ESLint
+  config, and test server — is authored in TypeScript. The pages compile to
+  checked-in assets; the gate runs `tsc`, ESLint, Prettier, Vitest, generated
+  file and binding checks, and Playwright with axe.
+- Runtime wire types are generated from `schemas/job-api.v1.yaml`; admin DTOs
+  are exported from the Rust types with `ts-rs`. Neither is hand-redefined in
+  the browser.
+- Generated bindings are compared in temporary directories, so tests never edit
+  the working tree; `just js-types` is the explicit writer. Runtime metrics
+  reads are capped at 512 KiB, inventory is cached for 30 seconds, and the
+  runtime console uses inline confirmation forms instead of blocking dialogs.
 - The CI gate now fails on an unreasoned `#[allow]`, `unwrap`/`expect` in
   shipped code, a stub, a `SELECT *`, a glob re-export, filesystem access in a
   handler, environment reads outside `config.rs`, or a function over 300 lines.

@@ -53,8 +53,42 @@ evidence-demo:
     ./scripts/evidence-demo.sh
 
 # Gateway gate; the runtime has its own gate below.
-check: fmt-check architecture clippy test-db deny
+web-architecture:
+    ./scripts/check-web.sh
+
+check: fmt-check architecture web-architecture clippy test-db deny js-check types-check
     @echo "gateway checks passed"
+
+# --- admin frontend workspace (web/) ---
+
+# Install the admin UI dev dependencies once (Node 22.18+).
+js-install:
+    @if [ ! -d web/node_modules ]; then cd web && npm ci; fi
+
+# Type-check, lint, format-check, unit-test, and verify the generated asset.
+js-check: js-install
+    cd web && npm run check
+
+# Rebuild the checked-in browser assets after editing web/src.
+js-build: js-install
+    cd web && npm run build
+
+# Compare the generated browser assets and wire types with their sources.
+js-generated: js-install
+    cd web && npm run check:types && npm run check:generated
+
+# Regenerate the wire types: runtime OpenAPI in web/, health DTOs from Rust.
+js-types: js-install
+    cd web && npm run types
+    cargo test --locked write_typescript_bindings -- --ignored
+
+# Fail when the Rust-owned health types were edited without regenerating them.
+types-check:
+    cargo test --locked exported_typescript_bindings_are_current
+
+# Browser behavior and accessibility smoke tests.
+js-e2e: js-install
+    cd web && npx playwright install chromium && npm run test:e2e
 
 # --- runtime workspace (its own Cargo.lock) ---
 
@@ -114,7 +148,7 @@ deny-runtime:
     cd runtime && cargo deny --all-features --config ../deny.toml check
 
 # Runtime gate; independent of the gateway's.
-check-runtime: fmt-check-runtime architecture-runtime clippy-runtime test-runtime deny-runtime
+check-runtime: fmt-check-runtime architecture-runtime web-architecture js-generated clippy-runtime test-runtime deny-runtime
     @echo "runtime checks passed"
 
 # Both gates plus the document validators, when you want one command.

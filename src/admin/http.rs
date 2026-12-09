@@ -11,7 +11,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 
-use super::{Actor, AdminError, AdminScope, AdminService, Page, PageRequest, RouteSpec};
+use super::{
+    Actor, AdminError, AdminScope, AdminService, Page, PageRequest, RouteSpec, health::SystemHealth,
+};
 use crate::auth::AccountStatus;
 use crate::config::AdminToken;
 use crate::error::AppError;
@@ -21,6 +23,7 @@ use crate::net::TrustedProxies;
 #[derive(Clone)]
 struct AdminState {
     service: Arc<AdminService>,
+    system: Arc<SystemHealth>,
     accounts: Arc<Vec<AdminToken>>,
     timeout: std::time::Duration,
     trusted_proxies: Arc<TrustedProxies>,
@@ -32,6 +35,7 @@ struct AdminState {
 /// its own bind address; never mounted on the data plane.
 pub(crate) fn router(
     service: Arc<AdminService>,
+    system: Arc<SystemHealth>,
     accounts: Arc<Vec<AdminToken>>,
     timeout: std::time::Duration,
     trusted_proxies: Arc<TrustedProxies>,
@@ -40,6 +44,7 @@ pub(crate) fn router(
 ) -> Router {
     let state = AdminState {
         service,
+        system,
         accounts,
         timeout,
         trusted_proxies,
@@ -50,6 +55,7 @@ pub(crate) fn router(
 
     let protected = Router::new()
         .route("/healthz", get(healthz))
+        .route("/v1/system/health", get(system_health))
         .route("/v1/tenants", post(create_tenant).get(list_tenants))
         .route(
             "/v1/tenants/{id}",
@@ -95,6 +101,8 @@ pub(crate) fn router(
     // "unauthenticated" is a named decision, not a consequence of where a
     // `.route(...)` line sits relative to `route_layer`.
     let public = Router::new()
+        .route("/dashboard", get(dashboard_page))
+        .route("/dashboard.js", get(dashboard_script))
         .route("/quality/review", get(quality_review_page))
         .route("/quality/review.js", get(quality_review_script));
 
@@ -152,6 +160,46 @@ async fn quality_review_script() -> impl IntoResponse {
         ],
         include_str!("http/review.js"),
     )
+}
+
+async fn dashboard_page() -> impl IntoResponse {
+    (
+        [
+            (
+                "content-security-policy",
+                "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+            ),
+            ("cache-control", "no-store"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        axum::response::Html(include_str!("http/dashboard.html")),
+    )
+}
+
+async fn dashboard_script() -> impl IntoResponse {
+    (
+        [
+            ("content-type", "text/javascript; charset=utf-8"),
+            ("cache-control", "no-store"),
+            ("x-content-type-options", "nosniff"),
+        ],
+        include_str!("http/dashboard.js"),
+    )
+}
+
+/// The dashboard data is a read model assembled from the same state `/ready`
+/// and `/metrics` use. It is protected by `config:read`: it reveals topology
+/// and traffic counters, but no credential or request content.
+async fn system_health(
+    State(state): State<AdminState>,
+    Extension(actor): Extension<Actor>,
+) -> Result<impl IntoResponse, AppError> {
+    actor.require(AdminScope::ConfigRead)?;
+
+    Ok((
+        [("cache-control", "no-store")],
+        Json(state.system.collect().await),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -968,17 +1016,30 @@ mod tests {
     }
 
     fn router_with_rate_limit(accounts: Vec<AdminToken>, rate_limit: u32) -> Router {
+        let service = Arc::new(AdminService::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://test:test@127.0.0.1:5432/test")
+                .expect("lazy pool"),
+            Arc::new(crate::auth::KeyVerifier::new(SecretString::new("pepper"))),
+            crate::routing::test_routing(),
+            Arc::new(crate::auth::store::InMemoryApiKeyStore::default()),
+            std::time::Duration::from_secs(300),
+            false,
+        ));
+        let system = Arc::new(
+            SystemHealth::new(
+                crate::testing::empty_state(),
+                Arc::clone(&service),
+                time::OffsetDateTime::now_utc(),
+                crate::config::AppEnvironment::Development,
+                None,
+            )
+            .expect("system health"),
+        );
+
         router(
-            Arc::new(AdminService::new(
-                sqlx::postgres::PgPoolOptions::new()
-                    .connect_lazy("postgres://test:test@127.0.0.1:5432/test")
-                    .expect("lazy pool"),
-                Arc::new(crate::auth::KeyVerifier::new(SecretString::new("pepper"))),
-                crate::routing::test_routing(),
-                Arc::new(crate::auth::store::InMemoryApiKeyStore::default()),
-                std::time::Duration::from_secs(300),
-                false,
-            )),
+            service,
+            system,
             Arc::new(accounts),
             std::time::Duration::from_secs(5),
             Arc::new(TrustedProxies::default()),
@@ -1012,6 +1073,74 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn dashboard_shell_is_public_and_health_is_not() {
+        let app = router_with_token("secret");
+
+        let page = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dashboard")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(
+            page.headers()
+                .contains_key("content-security-policy")
+        );
+
+        let script = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/dashboard.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(script.status(), StatusCode::OK);
+
+        let health = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/system/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(health.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn system_health_requires_config_read() {
+        let app = router_with_accounts(vec![AdminToken {
+            name: "auditor".to_owned(),
+            token: SecretString::new("auditor-token-0123"),
+            scopes: ["audit:read".to_owned()].into(),
+        }]);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/system/health")
+                    .header("authorization", "Bearer auditor-token-0123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -1533,28 +1662,42 @@ mod scope_tests {
     }
 
     fn router_with_pool(pool: sqlx::PgPool, accounts: &[(&str, &str, &[&str])]) -> Router {
-        let accounts = accounts
-            .iter()
-            .map(|(name, token, scopes)| AdminToken {
-                name: (*name).to_owned(),
-                token: SecretString::new(*token),
-                scopes: scopes
-                    .iter()
-                    .map(|scope| (*scope).to_owned())
-                    .collect(),
-            })
-            .collect();
+        let accounts: Arc<Vec<AdminToken>> = Arc::new(
+            accounts
+                .iter()
+                .map(|(name, token, scopes)| AdminToken {
+                    name: (*name).to_owned(),
+                    token: SecretString::new(*token),
+                    scopes: scopes
+                        .iter()
+                        .map(|scope| (*scope).to_owned())
+                        .collect(),
+                })
+                .collect(),
+        );
+        let service = Arc::new(AdminService::new(
+            pool,
+            Arc::new(crate::auth::KeyVerifier::new(SecretString::new("pepper"))),
+            crate::routing::test_routing(),
+            Arc::new(crate::auth::store::InMemoryApiKeyStore::default()),
+            std::time::Duration::from_secs(300),
+            false,
+        ));
+        let system = Arc::new(
+            SystemHealth::new(
+                crate::testing::empty_state(),
+                Arc::clone(&service),
+                time::OffsetDateTime::now_utc(),
+                crate::config::AppEnvironment::Development,
+                None,
+            )
+            .expect("system health"),
+        );
 
         router(
-            Arc::new(AdminService::new(
-                pool,
-                Arc::new(crate::auth::KeyVerifier::new(SecretString::new("pepper"))),
-                crate::routing::test_routing(),
-                Arc::new(crate::auth::store::InMemoryApiKeyStore::default()),
-                std::time::Duration::from_secs(300),
-                false,
-            )),
-            Arc::new(accounts),
+            service,
+            system,
+            accounts,
             std::time::Duration::from_secs(5),
             Arc::new(TrustedProxies::default()),
             0,

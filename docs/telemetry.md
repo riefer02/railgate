@@ -92,6 +92,13 @@ Neither service uses a metric-name literal outside its module. The gateway
 scrapes `/metrics` with a token; the runtime's `/metrics` is unauthenticated and
 must be exposed only on the monitoring network or behind a policy.
 
+The admin dashboard at `/dashboard` is a per-replica read model, not a metrics
+store. Its runtime card reads `runtime_ready`, the queue-age gauges, the job,
+store and lease failure counters, and the JWKS age from the runtime's operations
+listener when `RUNTIME_OPS_URL` is set. Those names are a small cross-service
+compatibility surface: rename one in `runtime/src/metric_names.rs` and update
+`src/admin/health/runtime.rs` in the same change.
+
 Job retry counter (`runtime_jobs_retried_total`) is incremented when a transient
 connector failure requeues a job. Approval counters (`runtime_approvals_{requested,granted,denied,consumed,revoked,expired}_total`,
 `runtime_approval_outcomes_total{outcome}`, and

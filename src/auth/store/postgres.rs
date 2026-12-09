@@ -134,6 +134,20 @@ impl ApiKeyStore for PostgresApiKeyStore {
         }))
     }
 
+    async fn count_active(&self) -> Result<i64, StoreError> {
+        let row = sqlx::query(
+            "SELECT count(*) AS active
+               FROM api_keys
+              WHERE revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > now())",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(unavailable)?;
+
+        row.try_get("active").map_err(decode)
+    }
+
     async fn account_status(
         &self,
         tenant_id: &str,

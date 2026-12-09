@@ -163,8 +163,10 @@ consumer within that window. The feed waits for older database transactions befo
 advancing past newer commits.
 
 `GET /dashboard` on the operations listener serves a dependency-free console over the
-same JSON endpoints. It prompts for a bearer token and keeps it only in page memory; it
-is a read model plus the decision/revoke actions, not a second source of truth. With
+same JSON endpoints; `/dashboard.js` is its compiled TypeScript asset. The page keeps a
+strict `script-src 'self'` policy instead of inline script. It prompts for a bearer token
+and keeps it only in page memory; it is a read model plus the decision/revoke actions, not
+a second source of truth. With
 `RUNTIME_OPS_BIND` set, `just runtime-route` proxies only the job API under `/agent`;
 the dashboard stays on the private operations port and never crosses the gateway.
 

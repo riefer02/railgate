@@ -1,0 +1,8 @@
+node_modules/
+package-lock.json
+playwright-report/
+test-results/
+src/generated/
+../src/admin/http/dashboard.js
+../src/admin/http/review.js
+../runtime/src/dashboard.js
