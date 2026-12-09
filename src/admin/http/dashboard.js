@@ -85,19 +85,23 @@
     );
     return values;
   }
-  function rateBetween(previous, requests, now) {
-    const elapsed = (now - previous.at) / 1e3;
-    if (elapsed <= 0 || requests < previous.requests) return null;
-    return (requests - previous.requests) / elapsed;
+  function seriesRates(series) {
+    return series.map((point) => ({
+      at: -point.seconds_ago,
+      value: point.requests / Math.max(point.seconds, 1)
+    }));
   }
   function chartGeometry(rates, width = 600, height = 140, padding = 8) {
     if (rates.length < 2) return null;
     const peak = Math.max(...rates.map((point) => point.value));
     if (!(peak > 0)) return null;
     const max = Math.max(1, peak);
-    const step = (width - padding * 2) / (rates.length - 1);
-    const coordinates = rates.map((point, index) => [
-      padding + index * step,
+    const oldest = Math.min(...rates.map((point) => point.at));
+    const newest = Math.max(...rates.map((point) => point.at));
+    const span2 = newest - oldest;
+    if (span2 <= 0) return null;
+    const coordinates = rates.map((point) => [
+      padding + (point.at - oldest) / span2 * (width - padding * 2),
       height - padding - point.value / max * (height - padding * 2)
     ]);
     const line = coordinates.map(
@@ -159,7 +163,6 @@
   // src/gateway/dashboard.ts
   var POLL_MS = 5e3;
   var STALE_MS = 15e3;
-  var MAX_SAMPLES = 120;
   var SVG_NS = "http://www.w3.org/2000/svg";
   var state = {
     token: "",
@@ -169,8 +172,6 @@
     paused: false,
     expanded: null,
     rows: /* @__PURE__ */ new Map(),
-    samples: [],
-    rates: [],
     loadedAt: null,
     lastError: null,
     attentionSignature: null
@@ -200,6 +201,7 @@
     byId("refresh").disabled = busy || !connected;
     byId("pause").disabled = busy || !connected;
     byId("copy").disabled = busy || !state.snapshot;
+    byId("copy-link").disabled = busy || !state.snapshot;
   }
   function isErrorEnvelope(value) {
     if (typeof value !== "object" || value === null || !("error" in value)) {
@@ -284,17 +286,20 @@
   function apply(data) {
     state.snapshot = data;
     state.loadedAt = Date.now();
-    record(data);
     showConnected();
     renderMeta(data);
     renderHero(data);
     renderVitals(data.vitals);
     renderAttention(data.checks);
     renderSystems(data.checks);
+    const target = location.hash.slice(1);
+    if (target && state.expanded === null && state.rows.has(target)) {
+      openSystem(target, false);
+    }
     renderInventory(data.inventory);
     renderRuntimeHint(data.checks);
     tickFreshness();
-    if (state.expanded === "traffic") drawChart();
+    if (state.expanded === "traffic") drawCurrentChart();
   }
   function showConnected() {
     byId("connect").hidden = true;
@@ -302,8 +307,23 @@
     byId("vitals").hidden = false;
     byId("systems-section").hidden = false;
   }
+  function setTitle(status) {
+    document.title = status === "waiting" ? "System health · gateway" : `${TITLE[status]} · gateway`;
+  }
+  function setFavicon(status) {
+    const color = status === "ok" ? "#067647" : status === "degraded" ? "#b54708" : status === "critical" ? "#b42318" : "#475467";
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="12" fill="${color}"/></svg>`;
+    let link = document.querySelector('link[rel="icon"]');
+    if (!link) {
+      link = document.createElement("link");
+      link.rel = "icon";
+      document.head.append(link);
+    }
+    link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  }
   function renderMeta(data) {
     byId("environment").textContent = data.replica.environment;
+    byId("source").textContent = `${data.source} · ${formatWindow(data.vitals.window_seconds)}`;
     byId("version").textContent = `v${data.replica.version}`;
     byId("uptime").textContent = `up ${formatUptime(data.replica.uptime_seconds)}`;
   }
@@ -311,6 +331,8 @@
     const copy = heroCopy(data.status, data.summary);
     const checked = data.summary.healthy + data.summary.degraded + data.summary.critical;
     byId("hero").dataset.status = data.status;
+    setTitle(data.status);
+    setFavicon(data.status);
     setText(byId("verdict"), copy.title);
     setText(byId("verdict-detail"), copy.detail);
     setText(
@@ -321,7 +343,7 @@
   function renderVitals(vitals) {
     const requests = vitals.requests || 0;
     const ratio = errorRatio(vitals);
-    const scope = formatWindow(vitals.window_seconds);
+    const scope = vitals.window_seconds === null ? formatWindow(null) : `last ${formatWindow(vitals.window_seconds)}`;
     const errorsBox = byId("vital-errors-box");
     setText(
       byId("vital-errors"),
@@ -446,21 +468,27 @@
     if (!check) return;
     state.expanded = state.expanded === id ? null : id;
     refreshExpandedState();
+    syncHash(state.expanded);
     if (state.expanded === id) {
       focusRow(id);
-      if (id === "traffic") drawChart();
+      if (id === "traffic") drawCurrentChart();
     }
   }
   function openSystem(id, scroll) {
     if (!state.rows.has(id)) return;
     state.expanded = id;
     refreshExpandedState();
+    syncHash(id);
     focusRow(id);
     if (scroll) {
       const behavior = reduceMotion() ? "auto" : "smooth";
       state.rows.get(id)?.li.scrollIntoView({ block: "nearest", behavior });
     }
-    if (id === "traffic") drawChart();
+    if (id === "traffic") drawCurrentChart();
+  }
+  function syncHash(id) {
+    const url = id ? `${location.pathname}${location.search}#${id}` : `${location.pathname}${location.search}`;
+    history.replaceState(null, "", url);
   }
   function focusRow(id) {
     state.rows.get(id)?.button.focus({ preventScroll: true });
@@ -494,7 +522,7 @@
     }
     if (check.id === "traffic" && state.snapshot) {
       row.detail.append(trafficExtra(state.snapshot.traffic));
-      drawChart();
+      drawCurrentChart();
     }
   }
   function appendFact(facts, fact) {
@@ -526,23 +554,27 @@
     svg.setAttribute("role", "img");
     svg.setAttribute(
       "aria-label",
-      "Requests per second over the last few minutes"
+      "Requests per second over the server's five-minute window"
     );
     const empty = document.createElement("p");
     empty.id = "chart-empty";
     empty.className = "empty";
-    empty.textContent = "Collecting samples in this browser — the chart appears after a couple of refreshes.";
+    empty.textContent = "Waiting for the first five-minute sample.";
     chart.append(svg, empty);
     extra.append(stats, chart);
     return extra;
   }
-  function drawChart() {
+  function drawCurrentChart() {
+    if (state.snapshot) drawChart(state.snapshot.traffic);
+  }
+  function drawChart(traffic) {
     const svg = byId("chart");
     const empty = byId("chart-empty");
-    const geometry = chartGeometry(state.rates);
+    const series = traffic.window?.series ?? [];
+    const geometry = chartGeometry(seriesRates(series));
     if (!geometry) {
       empty.hidden = false;
-      empty.textContent = state.rates.length < 2 ? "Collecting samples in this browser — the chart appears after a couple of refreshes." : "No traffic in this window.";
+      empty.textContent = series.length === 0 ? "Waiting for the first five-minute sample." : series.length === 1 ? "Collecting the five-minute window…" : "No traffic in the five-minute window.";
       svg.replaceChildren();
       return;
     }
@@ -594,19 +626,6 @@
     for (const [name, value] of Object.entries(attributes)) {
       element.setAttribute(name, value);
     }
-  }
-  function record(data) {
-    const now = Date.now();
-    const previous = state.samples[state.samples.length - 1];
-    if (previous) {
-      const value = rateBetween(previous, data.traffic.requests_total, now);
-      if (value !== null) {
-        state.rates.push({ at: now, value });
-        if (state.rates.length > MAX_SAMPLES) state.rates.shift();
-      }
-    }
-    state.samples.push({ at: now, requests: data.traffic.requests_total });
-    if (state.samples.length > MAX_SAMPLES) state.samples.shift();
   }
   function renderInventory(inventory) {
     const details = byId("inventory-details");
@@ -673,8 +692,6 @@
     state.generation += 1;
     state.token = "";
     state.snapshot = null;
-    state.samples = [];
-    state.rates = [];
     state.loadedAt = null;
     state.lastError = null;
     state.expanded = null;
@@ -689,6 +706,7 @@
     byId("pause").disabled = true;
     byId("pause").textContent = "Pause";
     byId("copy").disabled = true;
+    byId("copy-link").disabled = true;
     byId("vitals").hidden = true;
     byId("systems-section").hidden = true;
     byId("attention").hidden = true;
@@ -699,10 +717,13 @@
     byId("copy-status").textContent = "";
     state.paused = false;
     byId("environment").textContent = "—";
+    byId("source").textContent = "local";
     byId("version").textContent = "version —";
     byId("uptime").textContent = "uptime —";
     byId("systems-count").textContent = "";
     byId("hero").dataset.status = "waiting";
+    setTitle("waiting");
+    setFavicon("waiting");
     byId("verdict").textContent = message ? "Token not accepted" : "Connect to this replica";
     byId("verdict-detail").textContent = message ?? "Enter an admin token with config:read to load the health snapshot.";
     if (message) {
@@ -730,6 +751,19 @@
       status.textContent = "Copied.";
     } catch {
       status.textContent = "Copy failed — open /v1/system/health directly.";
+    }
+    setTimeout(() => {
+      status.textContent = "";
+    }, 2500);
+  }
+  async function copyLink() {
+    const status = byId("copy-status");
+    status.textContent = "";
+    try {
+      await writeClipboard(location.href);
+      status.textContent = "Link copied.";
+    } catch {
+      status.textContent = "Copy failed — copy the address bar.";
     }
     setTimeout(() => {
       status.textContent = "";
@@ -772,7 +806,6 @@
       tickFreshness();
       return;
     }
-    state.samples = [];
     void load();
   });
   byId("forget").addEventListener("click", () => {
@@ -780,6 +813,18 @@
   });
   byId("copy").addEventListener("click", () => {
     void copySnapshot();
+  });
+  byId("copy-link").addEventListener("click", () => {
+    void copyLink();
+  });
+  window.addEventListener("hashchange", () => {
+    const id = location.hash.slice(1);
+    if (!id) {
+      state.expanded = null;
+      refreshExpandedState();
+      return;
+    }
+    if (state.rows.has(id)) openSystem(id, false);
   });
   document.addEventListener("visibilitychange", () => {
     if (state.timer !== null) clearTimeout(state.timer);

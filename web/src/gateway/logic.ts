@@ -7,6 +7,7 @@ import type { OverallStatus } from "../generated/health/OverallStatus";
 import type { Status } from "../generated/health/Status";
 import type { Summary } from "../generated/health/Summary";
 import type { Traffic } from "../generated/health/Traffic";
+import type { TrafficPoint } from "../generated/health/TrafficPoint";
 import type { Vitals } from "../generated/health/Vitals";
 
 export const STATUS_LABEL: Record<Status, string> = {
@@ -142,6 +143,13 @@ export interface ChartGeometry {
   peak: number;
 }
 
+export function seriesRates(series: TrafficPoint[]): RatePoint[] {
+  return series.map((point) => ({
+    at: -point.seconds_ago,
+    value: point.requests / Math.max(point.seconds, 1),
+  }));
+}
+
 export function chartGeometry(
   rates: RatePoint[],
   width = 600,
@@ -154,9 +162,13 @@ export function chartGeometry(
   if (!(peak > 0)) return null;
 
   const max = Math.max(1, peak);
-  const step = (width - padding * 2) / (rates.length - 1);
-  const coordinates: Array<[number, number]> = rates.map((point, index) => [
-    padding + index * step,
+  const oldest = Math.min(...rates.map((point) => point.at));
+  const newest = Math.max(...rates.map((point) => point.at));
+  const span = newest - oldest;
+  if (span <= 0) return null;
+
+  const coordinates: Array<[number, number]> = rates.map((point) => [
+    padding + ((point.at - oldest) / span) * (width - padding * 2),
     height - padding - (point.value / max) * (height - padding * 2),
   ]);
 
