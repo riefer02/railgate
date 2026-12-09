@@ -650,6 +650,11 @@ job's terminal state. Escalate if the target cannot establish the result.
 
 ## Run the configured-target release canary
 
+For `record-note`, use the [note canary](../deploy/k8s/onboarding/README.md#verify-the-configured-connector).
+The decision endpoint checks the approver's role and tenant. The worker checks
+the action's required scopes against the admission grant before dispatch. An
+allowed decision can return `202` and the worker can still refuse the action.
+
 Use a short-lived bearer token for a dedicated read-only fixture partition.
 Set `RUNTIME_CANARY_TOKEN` through the deployment's secret mechanism. Point the
 canary at the gateway's configured runtime route to exercise token exchange,
@@ -815,6 +820,10 @@ run, leave `RUNTIME_OPS_BIND` unset.
   and a separate migration credential first.
 
 ### Runtime tenant boundary
+
+The [assisted organization workflow](../deploy/k8s/onboarding/README.md)
+prepares a namespace, applies migrations, and rolls out a single-organization
+gateway and runtime from a verified release pair.
 
 The runtime uses the signed `tenant` claim as the organization boundary for jobs,
 approvals, and their evidence. The signed `customer_id` claim identifies a data

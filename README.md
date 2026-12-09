@@ -236,7 +236,12 @@ clock skew, and the tenant/customer/parent claim names are configuration.
   Adding an organization to a shared runtime requires a configuration rollout and
   an explicit acknowledgement. Use one organization per deployment until shared
   administration, archives, and target access have been verified.
-  [Tenant setup and onboarding](docs/runbook.md#runtime-tenant-boundary)
+  [Tenant setup](docs/runbook.md#runtime-tenant-boundary)
+- **Organization onboarding.** The assisted workflow installs one organization in
+  a prepared Kubernetes cluster. Operators supply the databases, credentials,
+  identity provider, and edge routing. Backup scheduling, recovery rehearsals, and
+  fleet capacity validation belong to the deployment operator.
+  [Onboarding checklist](deploy/k8s/onboarding/README.md#checklist-before-opening-traffic)
 
 `just test-record-note-recovery` exercises the target write, grant refusal, a worker
 killed after the target commits, a runtime restore, and receipt reconciliation on
