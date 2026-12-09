@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Runtime approvals</title>
+<title>Runtime operations</title>
 <style>
   :root { color-scheme: light dark; --bg: #ffffff; --panel: #ffffff; --text: #101828; --line: #d6d9df; --muted: #5d6675; --accent: #1d4ed8; }
   * { box-sizing: border-box; }
@@ -50,6 +50,16 @@
   .event.revoked { border-color: #b42318; }
   .event.outcome_failed { border-color: #b42318; }
   .event.outcome_succeeded { border-color: #067647; }
+  .queue { grid-column: 1 / -1; }
+  .queue-body { padding: .9rem; display: grid; gap: .75rem; }
+  .queue-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .5rem; }
+  .queue-stat { border: 1px solid var(--line); border-radius: .4rem; padding: .5rem .6rem; }
+  .queue-stat span { display: block; color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; }
+  .queue-stat strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .queue-stat[data-tone="warn"] strong { color: #b54708; }
+  .queue-stat[data-tone="critical"] strong { color: #b42318; }
+  .queue-note { margin: 0; color: var(--muted); font-size: .8rem; }
+  .queue-note[data-tone="critical"] { color: #b42318; }
   @media (prefers-color-scheme: dark) {
     :root { color-scheme: dark; --bg: #0c111d; --panel: #111827; --text: #f2f4f7; --line: #2a3441; --muted: #98a2b3; --accent: #84adff; }
     .banner.error { background: #3b1219; color: #fda29b; }
@@ -57,12 +67,15 @@
     button.danger { border-color: #fda29b; color: #fda29b; }
     .event.revoked, .event.outcome_failed { border-color: #fda29b; }
     .event.outcome_succeeded { border-color: #75e0a7; }
+    .queue-stat[data-tone="warn"] strong { color: #fec84b; }
+    .queue-stat[data-tone="critical"] strong { color: #fda29b; }
+    .queue-note[data-tone="critical"] { color: #fda29b; }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1>Runtime approvals</h1>
+  <h1>Runtime operations</h1>
   <div class="toolbar">
     <input id="token" type="password" autocomplete="off" aria-label="Bearer token" placeholder="Bearer token (kept in memory for this page)">
     <button id="save" class="primary">Use token</button>
@@ -71,6 +84,12 @@
   </div>
 </header>
 <main>
+  <section class="queue" aria-labelledby="queue-title">
+    <h2 id="queue-title">Queue and workers</h2>
+    <div id="queue-body" class="queue-body">
+      <div class="empty">Loading queue summary…</div>
+    </div>
+  </section>
   <div style="display:grid;gap:1.25rem;align-content:start">
     <div id="banner" class="banner" role="status"></div>
     <section>

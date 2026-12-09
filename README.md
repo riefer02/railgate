@@ -571,8 +571,11 @@ for an admin token with `config:read`, keeps it in memory for the page, and poll
 `GET /v1/system/health` every five seconds. The page leads with one verdict and an
 attention list, then four vitals and a compact row per subsystem — readiness, database,
 route table, authentication, upstreams, audit/ledger, traffic, and (when
-`RUNTIME_OPS_URL` is set) the runtime. Rows expand in place for the full facts and
-explanation. The traffic chart and verdict use the same five-minute series sampled every
+`RUNTIME_OPS_URL` is set) the runtime. The runtime row carries a compact queue
+summary — queued, running, awaiting approval, retrying, saturated tenants, pending
+and expiring approvals, and worker heartbeat age — and the footer links to the
+runtime console and, when `FLEET_URL` is set, the fleet dashboard. Rows expand in
+place for the full facts and explanation. The traffic chart and verdict use the same five-minute series sampled every
 15 seconds in the gateway process. Inventory sits behind a collapsed disclosure. Detail
 counters are per replica and since that replica started. Fleet-wide rates and history
 remain Prometheus' job. Use the JSON endpoint from scripts as well.
@@ -669,7 +672,8 @@ defaults; `cargo run -- serve --check-config` prints resolved values with secret
 | `ADMIN_BIND` | `127.0.0.1:9090` | Control-plane listener; a wildcard/public bind is refused in production unless `ADMIN_ALLOW_PUBLIC_BIND=true` |
 | `ADMIN_ALLOW_PUBLIC_BIND` | `false` | Explicit opt-out for a control plane behind a network policy or service mesh |
 | `ADMIN_RATE_LIMIT_PER_MINUTE` | `120` | Per-source-IP control-plane ceiling; `0` disables |
-| `RUNTIME_OPS_URL` | unset | Optional runtime operations origin (`http://127.0.0.1:8082`); adds the runtime card to `/dashboard`. Keep it private: the ops listener is unauthenticated |
+| `RUNTIME_OPS_URL` | unset | Optional runtime operations origin (`http://127.0.0.1:8082`); adds the runtime card to `/dashboard` and links to the runtime console. Keep it private: the ops listener is unauthenticated |
+| `FLEET_URL` | unset | Optional fleet dashboard link (Grafana or Prometheus); rendered as an operator link, never queried |
 | `DEV_API_KEY_SECRET` | — | Seeded key; rejected in production |
 | `DEV_API_KEY_SCOPES` | `read` | Scopes for the seeded key |
 | `UPSTREAM_ALLOW_HOSTS` | — | Comma-separated allowlist; required in production |

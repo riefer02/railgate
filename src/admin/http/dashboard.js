@@ -297,6 +297,7 @@
       openSystem(target, false);
     }
     renderInventory(data.inventory);
+    renderLinks(data.links);
     renderRuntimeHint(data.checks);
     tickFreshness();
     if (state.expanded === "traffic") drawCurrentChart();
@@ -627,6 +628,24 @@
       element.setAttribute(name, value);
     }
   }
+  function renderLinks(links) {
+    const host = byId("links");
+    host.replaceChildren();
+    const entries = [
+      ["Runtime console", links.runtime],
+      ["Fleet dashboard", links.fleet]
+    ];
+    for (const [label, href] of entries) {
+      if (!href) continue;
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.textContent = `${label} ↗`;
+      anchor.rel = "noreferrer";
+      anchor.target = "_blank";
+      host.append(anchor);
+    }
+    host.hidden = host.childElementCount === 0;
+  }
   function renderInventory(inventory) {
     const details = byId("inventory-details");
     const list = byId("inventory");
@@ -714,6 +733,8 @@
     byId("inventory-details").hidden = true;
     byId("inventory").replaceChildren();
     byId("runtime-hint").hidden = true;
+    byId("links").hidden = true;
+    byId("links").replaceChildren();
     byId("copy-status").textContent = "";
     state.paused = false;
     byId("environment").textContent = "—";

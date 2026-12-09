@@ -1,14 +1,18 @@
 //! An in-memory `JobStore` for API and worker tests. It is not a production
 //! store: it does not survive a restart and is not shared across processes.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use super::{Cancellation, Claim, JobCreation, JobStore, QueueAges, StoreError};
+use super::{Cancellation, Claim, JobCreation, JobOpsSummary, JobStore, QueueAges, StoreError};
 use crate::domain::{Idempotency, Job, JobState, NewJob, Progress, Transition};
 
 #[derive(Clone, Debug)]
@@ -431,6 +435,51 @@ impl JobStore for InMemoryJobStore {
             }
         }
         Ok(ages)
+    }
+
+    async fn ops_summary(&self) -> Result<JobOpsSummary, StoreError> {
+        let jobs = self.jobs.lock().await;
+        let now = OffsetDateTime::now_utc();
+        let mut summary = JobOpsSummary::default();
+        let mut active = HashSet::new();
+        let mut running: HashMap<&str, u32> = HashMap::new();
+
+        for stored in jobs.values() {
+            match stored.job.state {
+                JobState::Queued => summary.queued += 1,
+                JobState::Running => {
+                    summary.running += 1;
+                    *running
+                        .entry(stored.job.tenant_id.as_str())
+                        .or_default() += 1;
+                }
+                JobState::AwaitingApproval => summary.awaiting_approval += 1,
+                JobState::Succeeded => summary.succeeded += 1,
+                JobState::Failed => summary.failed += 1,
+                JobState::Cancelled => summary.cancelled += 1,
+                JobState::Expired => summary.expired += 1,
+            }
+
+            if !stored.job.state.is_terminal() {
+                active.insert(stored.job.tenant_id.as_str());
+            }
+
+            if stored.job.state == JobState::Queued
+                && stored
+                    .retry_at
+                    .is_some_and(|retry_at| retry_at > now)
+            {
+                summary.retrying += 1;
+            }
+        }
+
+        summary.active_tenants = active.len() as u64;
+        summary.saturated_tenants = running
+            .values()
+            .filter(|count| **count >= crate::config::DEFAULT_TENANT_RUNNING_LIMIT)
+            .count() as u64;
+
+        Ok(summary)
     }
 
     async fn ping(&self) -> Result<(), StoreError> {

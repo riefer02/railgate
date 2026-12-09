@@ -37,6 +37,11 @@ pub enum ApprovalStoreError {
     SelfApproval,
 }
 
+fn count(row: &sqlx::postgres::PgRow, name: &str) -> Result<u64, ApprovalStoreError> {
+    let value: i64 = row.try_get(name)?;
+    Ok(u64::try_from(value).unwrap_or(0))
+}
+
 /// A request plus the exact actions it covers. The store mints the request id
 /// and manifest hash; `created_at` is explicit so tests can construct an
 /// already-expired request without sleeping.
@@ -96,6 +101,14 @@ impl From<StoreError> for AdmissionError {
     fn from(error: StoreError) -> Self {
         Self::Job(error)
     }
+}
+
+/// Current approval queue for the operations read model.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ApprovalOpsSummary {
+    pub pending: u64,
+    pub expiring_within_hour: u64,
 }
 
 #[async_trait]
@@ -182,6 +195,13 @@ pub trait ApprovalStore: Send + Sync {
         after: Option<(OffsetDateTime, Uuid)>,
         limit: u32,
     ) -> Result<Vec<ApprovalSummary>, ApprovalStoreError>;
+    /// Pending count across tenants, plus those expiring within an hour.
+    /// Postgres also requires the job to still be `awaiting_approval`; the
+    /// in-memory adapter cannot see jobs and trusts the approval records.
+    async fn pending_count(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<ApprovalOpsSummary, ApprovalStoreError>;
     async fn for_job(
         &self,
         tenant_id: &str,
@@ -1441,6 +1461,47 @@ impl ApprovalStore for PgApprovalStore {
                 })
             })
             .collect()
+    }
+
+    async fn pending_count(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<ApprovalOpsSummary, ApprovalStoreError> {
+        let soon = now + time::Duration::hours(1);
+        let row = sqlx::query(
+            "SELECT
+                (SELECT count(*) FROM approval_requests r
+                 LEFT JOIN approval_decisions d ON d.approval_id = r.id
+                 WHERE d.id IS NULL AND r.expires_at > $1
+                   AND NOT EXISTS (
+                       SELECT 1 FROM approval_events e
+                       WHERE e.approval_id = r.id AND e.kind = 'revoked'
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM jobs j
+                       WHERE j.id = r.job_id AND j.state = 'awaiting_approval'
+                   )) AS pending,
+                (SELECT count(*) FROM approval_requests r
+                 LEFT JOIN approval_decisions d ON d.approval_id = r.id
+                 WHERE d.id IS NULL AND r.expires_at > $1 AND r.expires_at <= $2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM approval_events e
+                       WHERE e.approval_id = r.id AND e.kind = 'revoked'
+                   )
+                   AND EXISTS (
+                       SELECT 1 FROM jobs j
+                       WHERE j.id = r.job_id AND j.state = 'awaiting_approval'
+                   )) AS expiring",
+        )
+        .bind(now)
+        .bind(soon)
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok(ApprovalOpsSummary {
+            pending: count(&row, "pending")?,
+            expiring_within_hour: count(&row, "expiring")?,
+        })
     }
 
     async fn for_job_page(

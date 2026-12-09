@@ -406,6 +406,7 @@ async fn start_admin(
         started_at,
         config.environment,
         config.admin.runtime_ops_url.clone(),
+        config.admin.fleet_url.clone(),
     )?);
     let sampler = Arc::clone(&system);
     let app = admin::http::router(

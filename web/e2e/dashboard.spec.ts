@@ -74,6 +74,10 @@ function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
       enabled_routes: 2,
       upstreams: 2,
     },
+    links: {
+      runtime: "http://127.0.0.1:8082/dashboard",
+      fleet: "https://grafana.internal/d/railgate",
+    },
     ...overrides,
   };
 }
@@ -162,6 +166,13 @@ test("healthy snapshot is quiet, scannable, and expandable", async ({
   await expect(page.locator(".system")).toHaveCount(7);
   await expect(page.locator("#vital-errors-note")).toHaveText("no traffic yet");
   await expect(page.locator("#source")).toHaveText("local · since start");
+  await expect(page.locator("#links a")).toHaveCount(2);
+  await expect(
+    page.getByRole("link", { name: /Runtime console/ }),
+  ).toHaveAttribute("href", "http://127.0.0.1:8082/dashboard");
+  await expect(
+    page.getByRole("link", { name: /Fleet dashboard/ }),
+  ).toHaveAttribute("rel", "noreferrer");
 
   await page.getByRole("button", { name: "Database ready Healthy" }).click();
   await expect(page.locator("#detail-database")).toBeVisible();
@@ -181,6 +192,15 @@ test("healthy snapshot is quiet, scannable, and expandable", async ({
 
   const results = await new AxeBuilder({ page }).analyze();
   expect(results.violations).toEqual([]);
+});
+
+test("operator links stay hidden when neither seam is configured", async ({
+  page,
+}) => {
+  await mockHealth(page, snapshot({ links: { runtime: null, fleet: null } }));
+  await connect(page);
+
+  await expect(page.locator("#links")).toBeHidden();
 });
 
 test("the server five-minute series feeds the traffic chart", async ({

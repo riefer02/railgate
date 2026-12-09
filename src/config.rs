@@ -138,6 +138,17 @@ impl Config {
                     .to_owned(),
             );
         }
+        if self.environment.is_production()
+            && self
+                .admin
+                .fleet_url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("http://"))
+        {
+            notes.push(
+                "FLEET_URL uses http: keep the fleet dashboard on a private network".to_owned(),
+            );
+        }
         if !self.auth.previous_peppers.is_empty() {
             notes.push(format!(
                 "AUTH_PREVIOUS_PEPPERS has {} entr{}: keys issued with those peppers still \
@@ -363,6 +374,9 @@ pub struct AdminConfig {
     /// admin dashboard. `None` hides the runtime card. The runtime ops listener
     /// has no authentication, so this must point at a private address.
     pub runtime_ops_url: Option<String>,
+    /// Optional fleet dashboard link (Grafana or the Prometheus expression
+    /// browser). The admin page only links to it; it never queries it.
+    pub fleet_url: Option<String>,
 }
 
 /// One operator credential. The name is what the audit log records; the scopes
@@ -733,6 +747,7 @@ impl Config {
                 &mut problems,
             ))),
             runtime_ops_url: runtime_ops_url(source.get("RUNTIME_OPS_URL"), &mut problems),
+            fleet_url: fleet_url(source.get("FLEET_URL"), &mut problems),
         };
 
         let rate_limit_backend = match source
@@ -1718,6 +1733,43 @@ fn runtime_ops_url(raw: Option<String>, problems: &mut Vec<String>) -> Option<St
     })
 }
 
+/// An operator link to the fleet dashboard. A path is allowed (Grafana and
+/// Prometheus both use one); credentials, query strings and fragments are not.
+fn fleet_url(raw: Option<String>, problems: &mut Vec<String>) -> Option<String> {
+    let raw = raw
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())?;
+
+    let Ok(url) = reqwest::Url::parse(&raw) else {
+        problems.push("FLEET_URL must be an absolute URL".to_owned());
+        return None;
+    };
+
+    let mut valid = true;
+
+    if !matches!(url.scheme(), "http" | "https") {
+        problems.push("FLEET_URL must use http or https".to_owned());
+        valid = false;
+    }
+
+    if url.host().is_none() {
+        problems.push("FLEET_URL must name a host".to_owned());
+        valid = false;
+    }
+
+    if !url.username().is_empty() || url.password().is_some() {
+        problems.push("FLEET_URL must not embed credentials".to_owned());
+        valid = false;
+    }
+
+    if url.query().is_some() || url.fragment().is_some() {
+        problems.push("FLEET_URL must not contain a query or fragment".to_owned());
+        valid = false;
+    }
+
+    valid.then(|| url.as_str().to_owned())
+}
+
 /// A browser origin: scheme, host, optional port, and nothing else.
 fn validate_cors_origin(raw: &str, environment: &AppEnvironment, problems: &mut Vec<String>) {
     if raw.contains('*') {
@@ -2366,6 +2418,51 @@ mod tests {
             error
                 .to_string()
                 .contains("must be an origin")
+        );
+    }
+
+    #[test]
+    fn fleet_url_is_an_operator_link_with_an_optional_path() {
+        let mut values = valid_development();
+        values.insert(
+            "FLEET_URL".to_owned(),
+            "https://grafana.internal/d/railgate".to_owned(),
+        );
+
+        let config = Config::from_source(&values).expect("valid fleet link");
+        assert_eq!(
+            config.admin.fleet_url.as_deref(),
+            Some("https://grafana.internal/d/railgate")
+        );
+
+        values.insert(
+            "FLEET_URL".to_owned(),
+            "https://user:secret@grafana.internal/d/railgate".to_owned(),
+        );
+        let error = Config::from_source(&values).expect_err("credentials");
+        assert!(
+            error
+                .to_string()
+                .contains("must not embed credentials")
+        );
+
+        values.insert(
+            "FLEET_URL".to_owned(),
+            "https://grafana.internal/d/railgate?from=now-6h".to_owned(),
+        );
+        let error = Config::from_source(&values).expect_err("query");
+        assert!(
+            error
+                .to_string()
+                .contains("must not contain a query")
+        );
+
+        values.insert("FLEET_URL".to_owned(), "file:///etc/passwd".to_owned());
+        let error = Config::from_source(&values).expect_err("scheme");
+        assert!(
+            error
+                .to_string()
+                .contains("must use http or https")
         );
     }
 

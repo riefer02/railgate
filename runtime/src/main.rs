@@ -23,7 +23,7 @@ use api_runtime::{
     config::{self, Config},
     connector, credentials,
     domain::approval::APPROVAL_POLICY_VERSION,
-    engine, evidence, observability, store, worker,
+    engine, evidence, metric_names, observability, ops, store, worker,
 };
 
 #[tokio::main]
@@ -196,6 +196,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Install the recorder before the workers start so early counters are kept.
     let metrics = metrics_exporter_prometheus::PrometheusBuilder::new()
+        .set_buckets(metric_names::JOB_DURATION_BUCKETS)
+        .map_err(|error| format!("could not configure metrics: {error}"))?
         .install_recorder()
         .map_err(|error| format!("could not install metrics: {error}"))?;
 
@@ -237,6 +239,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )))
     };
 
+    let ops_shutdown = shutdown_rx.clone();
     let approval_expiry = admission.as_ref().map(|admission| {
         tokio::spawn(worker::run_approval_expiry(
             Arc::clone(admission),
@@ -263,6 +266,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         heartbeat,
         worker_stale: config.worker_stale,
     };
+    let ops_sampler = tokio::spawn(ops::run_sampler(state.clone(), ops_shutdown));
+
     let api_listener = TcpListener::bind(config.bind).await?;
     tracing::info!(bind = %config.bind, "runtime API listening");
 
@@ -320,6 +325,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             && let Err(error) = handle.await
         {
             tracing::warn!(%error, task = "approval expiry", "task failed during drain");
+        }
+        if let Err(error) = ops_sampler.await {
+            tracing::warn!(%error, task = "ops sampler", "task failed during drain");
         }
     })
     .await;

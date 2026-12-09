@@ -31,6 +31,23 @@ pub struct QueueAges {
     pub runnable_seconds: f64,
 }
 
+/// Current-state job counts for the operations read model. Terminal counts are
+/// retained rows, not a time window; the uptime note belongs in the UI.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct JobOpsSummary {
+    pub queued: u64,
+    pub running: u64,
+    pub awaiting_approval: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub expired: u64,
+    pub retrying: u64,
+    pub active_tenants: u64,
+    pub saturated_tenants: u64,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("job not found")]
@@ -89,6 +106,10 @@ pub trait JobStore: Send + Sync {
     /// Returns running jobs whose lease expired to the queue. A crashed worker
     /// must not strand a job in `running`.
     async fn requeue_expired(&self) -> Result<u64, StoreError>;
+
+    /// Current queue counts and tenant saturation for the runtime operations
+    /// view. This is a read model; it never changes job state.
+    async fn ops_summary(&self) -> Result<JobOpsSummary, StoreError>;
 
     async fn transition(
         &self,

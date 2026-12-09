@@ -31,13 +31,16 @@
     return typeof value === "object" && value !== null;
   }
   async function api(path, options = {}) {
+    const headers = {
+      "content-type": "application/json"
+    };
+    if (options.auth !== false) {
+      headers.authorization = `Bearer ${state.token}`;
+    }
     const response = await fetch(path, {
-      ...options,
+      method: options.method,
       body: options.body === void 0 ? void 0 : JSON.stringify(options.body),
-      headers: {
-        authorization: `Bearer ${state.token}`,
-        "content-type": "application/json"
-      }
+      headers
     });
     if (!response.ok) {
       let detail = `${response.status} ${response.statusText}`;
@@ -51,6 +54,104 @@
       throw new Error(detail);
     }
     return response.status === 204 ? void 0 : await response.json();
+  }
+  async function loadOps() {
+    const host = byId("queue-body");
+    try {
+      renderOps(host, await api("ops/summary", { auth: false }));
+    } catch {
+      host.replaceChildren();
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "Queue summary unavailable.";
+      host.append(empty);
+    }
+  }
+  function renderOps(host, snapshot) {
+    host.replaceChildren();
+    const stats = document.createElement("div");
+    stats.className = "queue-stats";
+    const counts = snapshot.jobs.counts;
+    addStat(stats, "Queued", formatCount(counts.queued));
+    addStat(stats, "Running", formatCount(counts.running));
+    addStat(
+      stats,
+      "Awaiting approval",
+      formatCount(counts.awaiting_approval),
+      counts.awaiting_approval > 0 ? "warn" : null
+    );
+    addStat(
+      stats,
+      "Retrying",
+      formatCount(counts.retrying),
+      counts.retrying > 0 ? "warn" : null
+    );
+    addStat(stats, "Failed (retained)", formatCount(counts.failed));
+    addStat(stats, "Active tenants", formatCount(counts.active_tenants));
+    addStat(
+      stats,
+      "Saturated tenants",
+      formatCount(counts.saturated_tenants),
+      counts.saturated_tenants > 0 ? "critical" : null
+    );
+    addStat(
+      stats,
+      "Pending approvals",
+      formatCount(snapshot.approvals.pending),
+      snapshot.approvals.pending > 0 ? "warn" : null
+    );
+    addStat(
+      stats,
+      "Expiring < 1h",
+      formatCount(snapshot.approvals.expiring_within_hour),
+      snapshot.approvals.expiring_within_hour > 0 ? "critical" : null
+    );
+    addStat(
+      stats,
+      "Oldest queued",
+      formatAge(snapshot.jobs.oldest_queued_seconds)
+    );
+    addStat(
+      stats,
+      "Oldest runnable",
+      formatAge(snapshot.jobs.oldest_runnable_seconds)
+    );
+    addStat(
+      stats,
+      "Worker heartbeat",
+      `${formatAge(snapshot.worker.heartbeat_age_seconds)}${snapshot.worker.ready ? "" : " · stale"}`,
+      snapshot.worker.ready ? null : "critical"
+    );
+    host.append(stats);
+    const note = document.createElement("p");
+    note.className = "queue-note";
+    note.textContent = snapshot.worker.ready ? `Heartbeat threshold ${formatAge(snapshot.worker.stale_after_seconds)}. Counts are current rows; terminal counts are retained.` : `Worker heartbeat is older than ${formatAge(snapshot.worker.stale_after_seconds)}; readiness is failing.`;
+    if (!snapshot.worker.ready) note.dataset.tone = "critical";
+    host.append(note);
+  }
+  function addStat(host, label, value, tone = null) {
+    const card = document.createElement("div");
+    card.className = "queue-stat";
+    if (tone) card.dataset.tone = tone;
+    const name = document.createElement("span");
+    name.textContent = label;
+    const strong = document.createElement("strong");
+    strong.textContent = value;
+    card.append(name, strong);
+    host.append(card);
+  }
+  function formatCount(value) {
+    return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(
+      value
+    );
+  }
+  function formatAge(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return "—";
+    const total = Math.floor(seconds);
+    if (total < 60) return `${total}s`;
+    if (total < 3600) return `${Math.floor(total / 60)}m`;
+    if (total < 86400) return `${Math.floor(total / 3600)}h`;
+    return `${Math.floor(total / 86400)}d`;
   }
   async function loadPending(quiet = false) {
     if (!state.token) {
@@ -365,6 +466,7 @@
       state.selected = null;
       state.detail = null;
       if (await loadPending(true)) {
+        void loadOps();
         show(
           kind === "revoke" ? "Approval revoked." : `Approval ${kind === "allow" ? "allowed" : "denied"}.`,
           "ok"
@@ -380,8 +482,13 @@
   });
   byId("refresh").addEventListener("click", () => {
     void loadPending();
+    void loadOps();
   });
   byId("token").addEventListener("keydown", (event) => {
     if (event.key === "Enter") byId("save").click();
   });
+  void loadOps();
+  setInterval(() => {
+    if (!document.hidden) void loadOps();
+  }, 1e4);
 })();

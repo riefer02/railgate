@@ -19,6 +19,7 @@ import {
 import type { Check } from "../generated/health/Check";
 import type { Fact } from "../generated/health/Fact";
 import type { Inventory } from "../generated/health/Inventory";
+import type { Links } from "../generated/health/Links";
 import type { OverallStatus } from "../generated/health/OverallStatus";
 import type { Snapshot } from "../generated/health/Snapshot";
 import type { Traffic } from "../generated/health/Traffic";
@@ -213,6 +214,7 @@ function apply(data: Snapshot): void {
   }
 
   renderInventory(data.inventory);
+  renderLinks(data.links);
   renderRuntimeHint(data.checks);
   tickFreshness();
 
@@ -643,6 +645,28 @@ function setAttributes(
   }
 }
 
+function renderLinks(links: Links): void {
+  const host = byId<HTMLElement>("links");
+  host.replaceChildren();
+
+  const entries: Array<[string, string | null]> = [
+    ["Runtime console", links.runtime],
+    ["Fleet dashboard", links.fleet],
+  ];
+
+  for (const [label, href] of entries) {
+    if (!href) continue;
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.textContent = `${label} ↗`;
+    anchor.rel = "noreferrer";
+    anchor.target = "_blank";
+    host.append(anchor);
+  }
+
+  host.hidden = host.childElementCount === 0;
+}
+
 function renderInventory(inventory: Inventory | null): void {
   const details = byId<HTMLDetailsElement>("inventory-details");
   const list = byId<HTMLDListElement>("inventory");
@@ -746,6 +770,8 @@ function forget(message?: string): void {
   byId<HTMLDetailsElement>("inventory-details").hidden = true;
   byId<HTMLDListElement>("inventory").replaceChildren();
   byId<HTMLParagraphElement>("runtime-hint").hidden = true;
+  byId<HTMLElement>("links").hidden = true;
+  byId<HTMLElement>("links").replaceChildren();
   byId<HTMLSpanElement>("copy-status").textContent = "";
   state.paused = false;
 

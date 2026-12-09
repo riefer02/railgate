@@ -775,6 +775,13 @@ run, leave `RUNTIME_OPS_BIND` unset.
   awaiting approval and delayed retries. New submissions at capacity return
   `429 tenant_job_limit`. Check `runtime_oldest_queued_seconds` and connector
   latency before raising the cap.
+- **Queue visibility.** The ops listener's `/ops/summary` and the dashboard's
+  queue panel show the same current state: `runtime_jobs{state}`,
+  `runtime_tenants_saturated`, `runtime_approvals_pending`,
+  `runtime_approvals_expiring_within_hour`, and
+  `runtime_worker_heartbeat_age_seconds`. A queued backlog, saturated tenants, or a
+  rising approval backlog has a matching alert. Terminal job counts are retained
+  rows, not a time window.
 - **Leases.** The default lease is 60 s and the worker renews it every 20 s while a
   connector runs; the sweep runs every 30 s. A crashed worker is recovered after the
   lease expires. Under a healthy database and available workers, the sweep can

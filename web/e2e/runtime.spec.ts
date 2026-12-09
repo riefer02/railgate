@@ -1,7 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import type { components } from "../src/generated/job-api";
+import type { OpsSnapshot } from "../src/generated/runtime/OpsSnapshot";
 
 type ApprovalSummary = components["schemas"]["ApprovalSummary"];
 type ApprovalRecord = components["schemas"]["ApprovalRecord"];
@@ -58,9 +59,50 @@ const record: ApprovalRecord = {
   events: [],
 };
 
+const ops: OpsSnapshot = {
+  generated_at: new Date().toISOString(),
+  environment: "development",
+  worker: {
+    heartbeat_age_seconds: 1.5,
+    stale_after_seconds: 600,
+    ready: true,
+  },
+  jobs: {
+    counts: {
+      queued: 3,
+      running: 1,
+      awaiting_approval: 2,
+      succeeded: 10,
+      failed: 1,
+      cancelled: 0,
+      expired: 0,
+      retrying: 1,
+      active_tenants: 2,
+      saturated_tenants: 0,
+    },
+    oldest_queued_seconds: 12,
+    oldest_runnable_seconds: 4,
+  },
+  approvals: {
+    pending: 2,
+    expiring_within_hour: 1,
+  },
+};
+
+async function mockOps(page: Page): Promise<void> {
+  await page.route("**/runtime/ops/summary", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(ops),
+    }),
+  );
+}
+
 test("runtime approval console loads the queue and opens a record", async ({
   page,
 }) => {
+  await mockOps(page);
   await page.route(/\/runtime\/approvals\?limit=100$/, (route) =>
     route.fulfill({
       status: 200,
@@ -80,6 +122,9 @@ test("runtime approval console loads the queue and opens a record", async ({
   await page.getByLabel("Bearer token").fill("test-token");
   await page.getByRole("button", { name: "Use token" }).click();
 
+  await expect(page.locator("#queue-body")).toContainText("Queued");
+  await expect(page.locator("#queue-body")).toContainText("Awaiting approval");
+  await expect(page.locator("#queue-body")).toContainText("Worker heartbeat");
   await expect(page.locator("#pending tbody tr")).toHaveCount(1);
   await page.getByRole("button", { name: /job 22222222/ }).click();
 
@@ -95,6 +140,7 @@ test("runtime approval console loads the queue and opens a record", async ({
 test("an approval decision refreshes the queue and keeps the success message", async ({
   page,
 }) => {
+  await mockOps(page);
   await page.route(/\/runtime\/approvals\?limit=100$/, (route) =>
     route.fulfill({
       status: 200,
@@ -145,6 +191,7 @@ test("an approval decision refreshes the queue and keeps the success message", a
 });
 
 test("dark mode remains accessible", async ({ page }) => {
+  await mockOps(page);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.route(/\/runtime\/approvals\?limit=100$/, (route) =>
     route.fulfill({
@@ -173,6 +220,7 @@ test("dark mode remains accessible", async ({ page }) => {
 test("a failed queue request stays visible and leaves the token available", async ({
   page,
 }) => {
+  await mockOps(page);
   await page.route(/\/runtime\/approvals\?limit=100$/, (route) =>
     route.fulfill({
       status: 401,

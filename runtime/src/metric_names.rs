@@ -11,6 +11,12 @@ pub const JOBS_FAILED_TOTAL: &str = "runtime_jobs_failed_total";
 pub const JOBS_RETRIED_TOTAL: &str = "runtime_jobs_retried_total";
 pub const JOBS_CANCELLED_TOTAL: &str = "runtime_jobs_cancelled_total";
 pub const JOB_DURATION_SECONDS: &str = "runtime_job_duration_seconds";
+
+/// Job durations span seconds to minutes, unlike request latency. Exporting
+/// buckets keeps `histogram_quantile` usable when the job-latency panel lands.
+pub const JOB_DURATION_BUCKETS: &[f64] = &[
+    0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0,
+];
 pub const OLDEST_QUEUED_SECONDS: &str = "runtime_oldest_queued_seconds";
 pub const OLDEST_RUNNABLE_SECONDS: &str = "runtime_oldest_runnable_seconds";
 pub const LEASES_REQUEUED_TOTAL: &str = "runtime_leases_requeued_total";
@@ -31,6 +37,13 @@ pub const API_REQUESTS_TOTAL: &str = "runtime_api_requests_total";
 pub const STORE_ERRORS_TOTAL: &str = "runtime_store_errors_total";
 pub const JWKS_AGE_SECONDS: &str = "runtime_jwks_age_seconds";
 pub const READY: &str = "runtime_ready";
+pub const JOBS: &str = "runtime_jobs";
+pub const WORKER_HEARTBEAT_AGE_SECONDS: &str = "runtime_worker_heartbeat_age_seconds";
+pub const APPROVALS_PENDING: &str = "runtime_approvals_pending";
+pub const APPROVALS_EXPIRING_WITHIN_HOUR: &str = "runtime_approvals_expiring_within_hour";
+pub const TENANTS_SATURATED: &str = "runtime_tenants_saturated";
+pub const ACTIVE_TENANTS: &str = "runtime_active_tenants";
+pub const RETRYABLE_JOBS: &str = "runtime_retryable_jobs";
 
 /// Every name above. Dashboards and alert rules walk this list.
 pub const ALL: &[&str] = &[
@@ -61,6 +74,13 @@ pub const ALL: &[&str] = &[
     STORE_ERRORS_TOTAL,
     JWKS_AGE_SECONDS,
     READY,
+    JOBS,
+    WORKER_HEARTBEAT_AGE_SECONDS,
+    APPROVALS_PENDING,
+    APPROVALS_EXPIRING_WITHIN_HOUR,
+    TENANTS_SATURATED,
+    ACTIVE_TENANTS,
+    RETRYABLE_JOBS,
 ];
 
 #[cfg(test)]
@@ -77,5 +97,25 @@ mod tests {
             assert!(name.starts_with("runtime_"), "`{name}` is not namespaced");
             assert!(seen.insert(*name), "`{name}` is listed twice");
         }
+    }
+    #[test]
+    fn job_duration_is_exported_as_a_histogram() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .set_buckets(super::JOB_DURATION_BUCKETS)
+            .expect("job duration buckets")
+            .build_recorder();
+        let handle = recorder.handle();
+
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(super::JOB_DURATION_SECONDS).record(12.5);
+        });
+
+        let rendered = handle.render();
+        let bucket = format!("{}_bucket", super::JOB_DURATION_SECONDS);
+        assert!(
+            rendered.contains(&bucket),
+            "job latency needs histogram buckets, not a summary"
+        );
+        assert!(rendered.contains("le=\"30\""));
     }
 }
