@@ -93,7 +93,7 @@ fn app_with_sink() -> (Router, Arc<crate::evidence::RecordingSink>) {
 fn test_tokens() -> Arc<dyn TokenValidator> {
     Arc::new(StaticValidator::new([
         ("alpha".to_owned(), claims("acme", "user-1")),
-        ("beta".to_owned(), claims("other", "user-2")),
+        ("beta".to_owned(), claims("other", "user-1")),
         (
             "delta-other".to_owned(),
             claims_with_customer("acme", "user-4", "customer-2"),
@@ -984,7 +984,7 @@ async fn creating_a_job_returns_202_and_a_location() {
 }
 
 #[tokio::test]
-async fn a_job_is_visible_only_inside_its_tenant() {
+async fn a_job_is_visible_only_inside_its_tenant_even_for_the_same_subject() {
     let app = app();
     let created = app
         .clone()

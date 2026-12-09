@@ -231,10 +231,12 @@ clock skew, and the tenant/customer/parent claim names are configuration.
   signed anchors cover its own opted-in call ledger. Operators can seal runtime journal
   windows separately and compare them with a restored journal and independent note
   receipts. The seal covers evidence visible when it was taken. [Runtime evidence archive](docs/record-note-tool.md#seal-and-verify-runtime-evidence)
-- **Deployment isolation.** Job reads and cancellation are tenant-scoped. Within a tenant,
-  the job owner must match the original customer grant, and approvers can act across
-  customers. Use one organization per deployment until shared administration, archive
-  access, and connector isolation have been verified. [Threat model](docs/threat-model.md#runtime-trust-boundary)
+- **Deployment isolation.** With `APP_ENV=production`, the runtime requires an explicit
+  list of admitted tenants. Multiple tenants require a startup acknowledgement. Job and
+  approval access stays tenant-scoped. Job owners need their original customer grant.
+  Approvers can act across customers within their tenant.
+  Use one organization per deployment until shared administration, archive access, and
+  connector isolation have been verified for that deployment. [Runbook](docs/runbook.md#runtime-tenant-boundary)
 
 `just test-record-note-recovery` exercises the target write, grant refusal, a worker
 killed after the target commits, a runtime restore, and receipt reconciliation on

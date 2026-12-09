@@ -793,11 +793,6 @@ run, leave `RUNTIME_OPS_BIND` unset.
 - **Cancellation.** The job owner with the original customer grant or a tenant
   approver can cancel idempotently. The worker observes the lost claim at lease
   renewal. The target can still complete an external request it accepted.
-- **Shared deployments.** Job lookups and cancellation use the authenticated tenant.
-  Approvers can access jobs across customers within that tenant. Before sharing a
-  deployment, verify IdP claims and role assignment, connector credential partitions,
-  tenant-scoped administration, and archive access. The runtime has no startup check
-  for a shared deployment.
 - **Approvals.** The runtime records the approval and consumes the exact approved action
   before dispatch. Configure `RUNTIME_ACTION_SCOPES` for each write type. The record-note
   target also checks the requester's expiring record grant when the write commits. Review
@@ -811,6 +806,32 @@ run, leave `RUNTIME_OPS_BIND` unset.
 - **Migration.** The runtime uses its own database. Production startup verifies
   the schema history. Run `api-runtime migrate` with the candidate runtime image
   and a separate migration credential first.
+
+### Runtime tenant boundary
+
+Before upgrading a runtime that uses `APP_ENV=production`, set
+`RUNTIME_ALLOWED_TENANTS` to the exact tenant claim value your IdP issues.
+Set it on every runtime replica. If the setting is missing, the runtime
+refuses to start. A valid token from an unlisted tenant returns `401` on
+the job and approval API. A fixed read connector must use a listed tenant.
+
+Use one organization per deployment. To rehearse shared operation, configure
+a comma-separated list of tenant IDs in an isolated stack and set
+`RUNTIME_ALLOW_SHARED_DEPLOYMENT=true`. Without the acknowledgement, the
+runtime refuses to start with a list of multiple tenants.
+
+Run [`just staging-proof`](../deploy/staging/README.md) for the fixture, then
+repeat its boundary checks with the deployment's IdP and target sandbox.
+Check how the IdP maps subjects that appear in more than one tenant. Confirm
+that a foreign tenant cannot read or cancel a job, decide its approval, see
+its approval export or event feed, or use its downstream data grants.
+Approvers can act across customers in their own tenant. Verify gateway
+administration, direct database readers, archive distribution, and target
+grant assignment separately before sharing the deployment.
+
+Drain or cancel a tenant's admitted jobs before removing it from the list.
+The allowlist applies to API callers. Workers can still process already
+admitted work, and evidence stays in the database until its retention period.
 
 ## Deploy checklist
 
@@ -848,6 +869,7 @@ run, leave `RUNTIME_OPS_BIND` unset.
 13. The runtime has its own database and migrations. Run `just test-migrations-runtime`
     before deploying, set `RUNTIME_DATABASE_URL` independently of `DATABASE_URL`, and
     allow egress to the IdP's JWKS URL and the connector host from the runtime pod.
+    Set the [runtime tenant allowlist](#runtime-tenant-boundary) before promoting the image.
     `RUNTIME_APPROVAL_TYPES` is empty until an approval policy is configured.
 14. Back up the runtime job and approval tables. Archive job lifecycle evidence and
     `GET /approvals/events` before their respective retention windows. Verify

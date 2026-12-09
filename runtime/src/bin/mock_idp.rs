@@ -634,6 +634,7 @@ mod tests {
                 audience: "runtime".to_owned(),
                 leeway: 30,
                 tenant_claim: "tenant".to_owned(),
+                allowed_tenants: None,
                 customer_claim: "customer_id".to_owned(),
                 parent_request_claim: "parent_request_id".to_owned(),
                 scope_claim: "scope".to_owned(),

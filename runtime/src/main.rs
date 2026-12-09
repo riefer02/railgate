@@ -48,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let config = Config::from_env()?;
+    let config = Config::from_env().map_err(|error| error.to_string())?;
     let environment = config.environment.as_str();
     let telemetry = observability::init(config.otlp_endpoint.as_deref(), environment)
         .map_err(|error| error.to_string())?;
@@ -139,6 +139,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audience: config.runtime_audience.clone(),
             leeway: config.clock_skew.as_secs(),
             tenant_claim: config.tenant_claim.clone(),
+            allowed_tenants: config.allowed_tenants.clone(),
             customer_claim: config.customer_claim.clone(),
             parent_request_claim: config.parent_request_claim.clone(),
             scope_claim: config.scope_claim.clone(),

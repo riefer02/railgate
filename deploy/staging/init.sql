@@ -10,16 +10,20 @@ GRANT records_reader TO records_authenticator;
 CREATE SCHEMA api;
 CREATE TABLE api.records (
     id text PRIMARY KEY,
+    tenant_id text NOT NULL,
     customer_id text NOT NULL
 );
-INSERT INTO api.records VALUES ('record-a', 'customer-a'), ('record-b', 'customer-b');
+INSERT INTO api.records VALUES
+    ('record-a', 'staging-tenant', 'customer-a'),
+    ('record-b', 'staging-tenant', 'customer-b'),
+    ('record-partner', 'partner-tenant', 'customer-a');
 ALTER TABLE api.records ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY own_read_scope ON api.records FOR SELECT TO records_reader
     USING (
         current_setting('request.jwt.claims', true)::jsonb ->> 'iss'
             = 'http://keycloak:8080/realms/railgate-proof'
-        AND current_setting('request.jwt.claims', true)::jsonb ->> 'tenant' = 'staging-tenant'
+        AND current_setting('request.jwt.claims', true)::jsonb ->> 'tenant' = tenant_id
         AND current_setting('request.jwt.claims', true)::jsonb ->> 'customer_id' = customer_id
         AND 'data:read' = ANY (
             string_to_array(current_setting('request.jwt.claims', true)::jsonb ->> 'scope', ' ')

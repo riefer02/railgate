@@ -54,6 +54,18 @@
             "access.token.claim": "true",
             "id.token.claim": "false"
           }
+        },
+        {
+          "name": "runtime_role",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "runtime_role",
+            "claim.name": "runtime_role",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
         }
       ]
     },
@@ -228,7 +240,59 @@
         ],
         "role": [
           "records_reader"
+        ],
+        "runtime_role": [
+          "approver"
         ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local-proof-user",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "partner-approver",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Fixture",
+      "lastName": "partner",
+      "email": "partner-approver@example.invalid",
+      "attributes": {
+        "tenant": [
+          "partner-tenant"
+        ],
+        "customer_id": [
+          "customer-a"
+        ],
+        "role": [
+          "records_reader"
+        ],
+        "runtime_role": [
+          "approver"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local-proof-user",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "unlisted-approver",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Fixture",
+      "lastName": "unlisted",
+      "email": "unlisted-approver@example.invalid",
+      "attributes": {
+        "tenant": ["unlisted-tenant"],
+        "customer_id": ["customer-a"],
+        "runtime_role": ["approver"]
       },
       "credentials": [
         {

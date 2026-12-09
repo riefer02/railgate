@@ -65,6 +65,8 @@ this database.
 | `RUNTIME_JWKS_TTL_SECS` | `300` | Key age at which background refresh begins |
 | `RUNTIME_JWKS_MAX_AGE_SECS` | `3600` | Maximum usable age of cached signing keys |
 | `RUNTIME_TENANT_CLAIM` | `tenant` | Claim mapped to the job tenant |
+| `RUNTIME_ALLOWED_TENANTS` | required with `APP_ENV=production` | Comma-separated exact tenant IDs. An explicit list restricts validated callers in any environment. The fixed connector tenant must be on the list. |
+| `RUNTIME_ALLOW_SHARED_DEPLOYMENT` | `false` | Set to `true` to acknowledge a list with multiple tenants. Review administration, archives, and target access before sharing a deployment. |
 | `RUNTIME_CUSTOMER_CLAIM` | `customer_id` | Claim mapped to the data partition |
 | `RUNTIME_PARENT_REQUEST_CLAIM` | `parent_request_id` | Claim mapped to the gateway request |
 | `RUNTIME_SCOPE_CLAIM` | `scope` | Space-delimited scope claim (for example Entra uses `scp`) |
