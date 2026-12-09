@@ -537,7 +537,13 @@ async fn operational_endpoints_are_not_on_the_job_api_router() {
     let api = api_router(state.clone());
     let ops = ops_router(state);
 
-    for path in ["/health", "/ready", "/metrics", "/dashboard"] {
+    for path in [
+        "/health",
+        "/ready",
+        "/metrics",
+        "/dashboard",
+        "/dashboard.js",
+    ] {
         let response = api
             .clone()
             .oneshot(
@@ -763,7 +769,7 @@ async fn the_dashboard_is_public_and_hardened() {
             .get("content-security-policy")
             .and_then(|value| value.to_str().ok()),
         Some(
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; \
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
                  connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; \
                  frame-ancestors 'none'"
         )
@@ -774,6 +780,37 @@ async fn the_dashboard_is_public_and_hardened() {
             .get("cache-control")
             .and_then(|value| value.to_str().ok()),
         Some("no-store")
+    );
+}
+
+#[tokio::test]
+async fn the_dashboard_script_is_a_separate_generated_route() {
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .uri("/dashboard.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/javascript; charset=utf-8")
+    );
+
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    let text = std::str::from_utf8(&body).expect("utf8");
+    assert!(
+        text.starts_with("/* Generated from web/src"),
+        "the console script must be the checked-in TypeScript build"
     );
 }
 

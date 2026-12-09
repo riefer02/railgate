@@ -1193,12 +1193,18 @@ impl RouteTableHandle {
     }
 
     pub(crate) fn is_stale(&self) -> bool {
+        self.refresh_age() > self.stale_after
+    }
+
+    /// How long ago the route table was last confirmed, for the operator view.
+    /// Uses the same clock as the staleness decision, so the number and the
+    /// readiness answer cannot disagree.
+    pub(crate) fn refresh_age(&self) -> Duration {
         let last = self
             .refreshed_at
             .load(std::sync::atomic::Ordering::Relaxed);
-        let age = now_millis().saturating_sub(last);
 
-        age > self.stale_after.as_millis() as u64
+        Duration::from_millis(now_millis().saturating_sub(last))
     }
 
     /// Installs `table` only if it is newer than the current snapshot, so a

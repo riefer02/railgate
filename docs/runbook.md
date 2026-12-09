@@ -11,9 +11,16 @@ from your environment; define them from `ADMIN_TOKENS`/`METRICS_TOKEN` first.
 
 ## Health
 
+Open `http://$ADMIN_BIND/dashboard` and enter an admin token with `config:read`. The page
+shows one card per subsystem and a JSON snapshot is available at
+`GET /v1/system/health`. Use it for a first look; use Prometheus for fleet-wide rates and
+history. The same checks are scriptable:
+
 ```bash
 curl -sf localhost:8080/health   # process alive
 curl -sf localhost:8080/ready    # route table fresh; database reachable (or cached)
+curl -s -H "Authorization: Bearer $TOKEN" localhost:9090/v1/system/health \
+  | jq '{status, checks: [.checks[] | {title, status, summary}]}'
 curl -s -H "Authorization: Bearer $METRICS_TOKEN" localhost:8080/metrics \
   | grep -E 'gateway_(requests|circuit|upstream)'
 ```

@@ -564,6 +564,23 @@ This table is the specification.
 
 ## Observability
 
+The admin listener serves a dependency-free health dashboard at `GET /dashboard`. It asks
+for an admin token with `config:read`, keeps it in memory for the page, and polls
+`GET /v1/system/health` every five seconds. The page leads with one verdict and an
+attention list, then four vitals and a compact row per subsystem — readiness, database,
+route table, authentication, upstreams, audit/ledger, traffic, and (when
+`RUNTIME_OPS_URL` is set) the runtime. Rows expand in place for the full facts and
+explanation; the traffic row adds a browser-sampled requests/sec chart, and inventory sits
+behind a collapsed disclosure. A failure is therefore visible without reading a metric
+dump, and detail is available without permanently adding it to the page. The traffic
+verdict is a five-minute rolling window sampled while the page is open; detail counters are
+per replica and since that replica started. Fleet-wide rates and history remain Prometheus'
+job. The JSON snapshot is also scriptable:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" localhost:9090/v1/system/health | jq .status
+```
+
 `GET /metrics` renders Prometheus text. `METRICS_TOKEN` requires a bearer token and is
 mandatory in production.
 
@@ -652,6 +669,7 @@ defaults; `cargo run -- serve --check-config` prints resolved values with secret
 | `ADMIN_BIND` | `127.0.0.1:9090` | Control-plane listener; a wildcard/public bind is refused in production unless `ADMIN_ALLOW_PUBLIC_BIND=true` |
 | `ADMIN_ALLOW_PUBLIC_BIND` | `false` | Explicit opt-out for a control plane behind a network policy or service mesh |
 | `ADMIN_RATE_LIMIT_PER_MINUTE` | `120` | Per-source-IP control-plane ceiling; `0` disables |
+| `RUNTIME_OPS_URL` | unset | Optional runtime operations origin (`http://127.0.0.1:8082`); adds the runtime card to `/dashboard`. Keep it private: the ops listener is unauthenticated |
 | `DEV_API_KEY_SECRET` | — | Seeded key; rejected in production |
 | `DEV_API_KEY_SCOPES` | `read` | Scopes for the seeded key |
 | `UPSTREAM_ALLOW_HOSTS` | — | Comma-separated allowlist; required in production |
@@ -964,8 +982,14 @@ direction.
 
 | Command | What it does |
 |---|---|
-| `just check` | Gateway gate: fmt + architecture checks + clippy + tests + dependency policy (requires `DATABASE_URL`, loads `.env`) |
-| `just check-runtime` | Runtime gate: fmt + clippy + tests + dependency policy in its own workspace. Postgres tests run when `RUNTIME_DATABASE_URL` is exported |
+| `just check` | Gateway gate: fmt + architecture checks + clippy + tests + dependency policy + admin UI checks (requires `DATABASE_URL`, loads `.env`) |
+| `just js-check` | Browser gate: `tsc`, ESLint, Prettier, Vitest, and generated-asset checks |
+| `just js-build` | Rebuild the gateway and runtime browser assets after editing `web/src` |
+| `just js-types` | Regenerate runtime OpenAPI types and Rust-owned admin DTOs |
+| `just types-check` | Fail when the checked-in generated types are stale |
+| `just js-e2e` | Browser behavior and axe accessibility checks with Playwright |
+| `just web-architecture` | Reject hand-written JS, inline scripts, or Node imports in browser source |
+| `just check-runtime` | Runtime gate: fmt + clippy + tests + dependency policy in its own workspace, plus the shared browser asset checks (Node 22.18+). Postgres tests run when `RUNTIME_DATABASE_URL` is exported |
 | `just check-all` | Both Rust gates plus `schema-check` |
 | `just release-smoke` | Boot both images and verify a gateway-proxied job and approval feed |
 | `just queue-smoke` | Measure time to start with two tenants and verify the active-job limit |
@@ -988,6 +1012,20 @@ direction.
 | `just mcp-stub` | Runs a local MCP upstream on `127.0.0.1:18100` |
 | `just mcp-route` | Registers `/mcp` with a `search_tickets` allow-list |
 | `just db-up` / `just db-up-runtime` / `just db-down` / `just db-logs` | Local Postgres; `db-up-runtime` creates the runtime's separate database |
+
+Every browser page is TypeScript in `web/src`, compiled to a checked-in IIFE: the system
+health dashboard and quality review in `src/admin/http/`, and the runtime approval console
+in `runtime/src/`. The `web/` tooling — build, type generation, ESLint config, and test
+server — is TypeScript too; Node 22.18+ strips the types at run time. The Rust binaries still
+embed the generated assets with `include_str!`; the Docker build needs no Node. Edit the
+TypeScript, run `just js-build`, and let `just js-check` verify the generated files, types,
+lint, formatting, and unit tests.
+
+Wire types are generated rather than repeated: the runtime console consumes the OpenAPI
+contract in `schemas/job-api.v1.yaml`, and the admin DTOs are exported from the Rust types
+with `ts-rs`. `just js-types` regenerates both; `just types-check` fails when they drift.
+`just js-e2e` runs the Playwright and axe suite against static shells with mocked API
+responses.
 
 Rules: CI must be green before a change lands; no `unwrap` on request paths; secrets never
 reach logs or error bodies; new dependencies go through `cargo add` and must pass `just deny`.

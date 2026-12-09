@@ -8,7 +8,16 @@ Delete anything a linter, test, or type already enforces. No repo tours.
 ## Commands
 
 - `just check` — the gateway gate: fmt, clippy (`-D warnings`), tests, dependency
-  policy. Requires `DATABASE_URL` (the recipe loads `.env`); run before handing work back.
+  policy, and the admin UI gate. Requires `DATABASE_URL` (the recipe loads `.env`);
+  run before handing work back.
+- `just js-check` — TypeScript, ESLint, Prettier, Vitest, and the generated-asset
+  check for `web/`. `just js-build` after editing `web/src`; `just js-e2e` for the
+  Playwright/axe browser suite.
+- `just js-types` — regenerate the runtime OpenAPI types and the Rust-owned admin
+  DTOs. `just types-check` fails when the checked-in bindings are stale.
+- `just web-architecture` — reject hand-written JS, inline scripts, or Node
+  imports in browser source. `just js-generated` compares assets and wire types
+  with their sources.
 - `just check-runtime` — the runtime gate in its own workspace and `runtime/Cargo.lock`;
   the gateway gate does not build it. The runtime DB test needs `just test-db-runtime`
   and `RUNTIME_DATABASE_URL`.
@@ -22,6 +31,13 @@ Delete anything a linter, test, or type already enforces. No repo tours.
 
 ## Invariants
 
+- Admin browser assets and the `web/` tooling are TypeScript; generated `.js`
+  is compiled into the gateway and runtime trees by `just js-build`. Never edit a
+  generated file; `just js-check` rejects drift.
+- Wire types are generated, not repeated: the runtime contract comes from
+  `schemas/job-api.v1.yaml`, and the admin DTOs come from the Rust types with
+  `ts-rs`. Never hand-edit `web/src/generated`; `just types-check` rejects stale
+  bindings.
 - `src/app.rs` layer order is a contract: set request id, sanitise it, propagate,
   CORS/Origin, metrics, tracing, panic catch, deadline, body limit. Reordering silently
   breaks correlation or makes preflight require a credential.

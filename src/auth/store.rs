@@ -103,6 +103,10 @@ pub(crate) trait ApiKeyStore: Send + Sync {
         page: KeyPage,
     ) -> Result<Vec<KeySummary>, StoreError>;
 
+    /// Keys that can authenticate right now: not revoked, not expired. This is
+    /// a control-plane summary, never consulted on the request path.
+    async fn count_active(&self) -> Result<i64, StoreError>;
+
     #[cfg(test)]
     async fn revoke_by_key_id(&self, key_id: &ApiKeyId) -> Result<bool, StoreError>;
 
@@ -290,6 +294,30 @@ mod memory {
             Ok(records
                 .get(key_id)
                 .map(|stored| stored.credential.clone()))
+        }
+
+        async fn count_active(&self) -> Result<i64, StoreError> {
+            let now = OffsetDateTime::now_utc();
+            let records = self
+                .records
+                .read()
+                .map_err(|_| StoreError::Unavailable)?;
+
+            Ok(records
+                .values()
+                .filter(|stored| {
+                    stored
+                        .credential
+                        .key
+                        .revoked_at
+                        .is_none()
+                        && stored
+                            .credential
+                            .key
+                            .expires_at
+                            .is_none_or(|expires| expires > now)
+                })
+                .count() as i64)
         }
 
         async fn upgrade_verifier(
@@ -500,6 +528,53 @@ mod memory {
             _audit: Option<AuditIntent>,
         ) -> Result<(), StoreError> {
             self.replace_key(new).await
+        }
+    }
+
+    #[tokio::test]
+    async fn counts_only_keys_that_can_still_authenticate() {
+        let store = InMemoryApiKeyStore::default();
+
+        store
+            .insert_active(key("live", None))
+            .expect("live key");
+        store
+            .insert_active(key(
+                "expired",
+                Some(OffsetDateTime::now_utc() - time::Duration::days(1)),
+            ))
+            .expect("expired key");
+
+        assert_eq!(
+            store
+                .count_active()
+                .await
+                .expect("count"),
+            1
+        );
+
+        store
+            .revoke_by_key_id(&ApiKeyId("live".to_owned()))
+            .await
+            .expect("revoke");
+
+        assert_eq!(
+            store
+                .count_active()
+                .await
+                .expect("count"),
+            0
+        );
+    }
+
+    fn key(id: &str, expires_at: Option<OffsetDateTime>) -> NewApiKey {
+        NewApiKey {
+            key_id: ApiKeyId(id.to_owned()),
+            client_id: ClientId("client-test".to_owned()),
+            verifier: SecretVerifier([0_u8; 32]),
+            verifier_version: crate::auth::verifier::VERIFIER_VERSION,
+            scopes: HashSet::new(),
+            expires_at,
         }
     }
 }

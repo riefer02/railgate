@@ -44,6 +44,7 @@ fn remaining(deadline: std::time::Instant) -> std::time::Duration {
 }
 
 async fn serve(config: &Config) -> Result<(), BoxError> {
+    let started_at = time::OffsetDateTime::now_utc();
     let pool = db::connect(&config.database).await?;
     if config.database.migrate_on_startup {
         db::migrate(&pool).await?;
@@ -229,7 +230,14 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
         trusted_proxies: Arc::clone(&trusted_proxies),
     };
 
-    let admin_server = start_admin(config, Arc::clone(&admin), trusted_proxies).await?;
+    let admin_server = start_admin(
+        config,
+        Arc::clone(&admin),
+        trusted_proxies,
+        state.clone(),
+        started_at,
+    )
+    .await?;
     let audit_task = spawn_audit_pruning(config, maintenance);
 
     let app = app::build_app(config, state);
@@ -375,13 +383,23 @@ async fn start_admin(
     config: &Config,
     service: Arc<admin::AdminService>,
     trusted_proxies: Arc<crate::net::TrustedProxies>,
+    state: AppState,
+    started_at: time::OffsetDateTime,
 ) -> Result<Option<AdminServer>, BoxError> {
     if config.admin.tokens.is_empty() {
         return Ok(None);
     }
 
+    let system = Arc::new(admin::health::SystemHealth::new(
+        state,
+        Arc::clone(&service),
+        started_at,
+        config.environment,
+        config.admin.runtime_ops_url.clone(),
+    )?);
     let app = admin::http::router(
         service,
+        system,
         Arc::new(config.admin.tokens.clone()),
         config.admin.timeout,
         trusted_proxies,

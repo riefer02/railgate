@@ -1,7 +1,7 @@
-//! A dependency-free approval console. The HTML is compiled into the binary;
-//! the page calls the same JSON API a CLI does, with a token the operator
-//! supplies. It is a read model plus the decision/revoke actions, never a
-//! second source of truth.
+//! A dependency-free approval console. The HTML and its compiled TypeScript
+//! are embedded in the binary; the page calls the same JSON API a CLI does,
+//! with a token the operator supplies. It is a read model plus the
+//! decision/revoke actions, never a second source of truth.
 
 use axum::{
     http::{HeaderValue, header},
@@ -9,6 +9,7 @@ use axum::{
 };
 
 const PAGE: &str = include_str!("dashboard.html");
+const SCRIPT: &str = include_str!("dashboard.js");
 
 pub async fn page() -> Response {
     let mut response = Html(PAGE).into_response();
@@ -16,7 +17,7 @@ pub async fn page() -> Response {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; \
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; \
              connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; \
              frame-ancestors 'none'",
         ),
@@ -27,4 +28,24 @@ pub async fn page() -> Response {
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+/// The compiled console script. It is its own route so the page can keep a
+/// strict `script-src 'self'` policy instead of allowing inline script.
+pub async fn script() -> Response {
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/javascript; charset=utf-8"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        SCRIPT,
+    )
+        .into_response()
 }

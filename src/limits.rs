@@ -302,6 +302,27 @@ impl BreakerRegistry {
         }
     }
 
+    /// Upstreams whose circuit is open or half-open right now. The admin
+    /// dashboard reads this instead of inferring today's failures from a
+    /// process-lifetime counter.
+    pub(crate) fn unhealthy_upstreams(&self) -> Vec<String> {
+        let breakers = self.lock();
+        let now = Instant::now();
+
+        let mut upstreams: Vec<String> = breakers
+            .iter()
+            .filter(|(_, breaker)| match breaker.state {
+                State::Open { until } => until > now,
+                State::HalfOpen { .. } => true,
+                State::Closed { .. } => false,
+            })
+            .map(|(upstream, _)| upstream.clone())
+            .collect();
+
+        upstreams.sort();
+        upstreams
+    }
+
     /// Allows the request, or rejects it while the circuit is open.
     pub(crate) fn check(&self, upstream: &str) -> Result<(), BreakerRejection> {
         let mut breakers = self.lock();
@@ -710,6 +731,33 @@ mod tests {
         assert!(registry.check("upstream").is_ok());
         registry.record_failure("upstream");
         assert!(registry.check("upstream").is_ok(), "counter restarted");
+    }
+
+    #[test]
+    fn reports_only_the_circuits_that_are_currently_unhealthy() {
+        let registry = BreakerRegistry::new(&limits());
+
+        assert!(
+            registry
+                .unhealthy_upstreams()
+                .is_empty()
+        );
+
+        registry.record_failure("open-upstream");
+        registry.record_failure("open-upstream");
+        registry.record_failure("healthy-upstream");
+
+        assert_eq!(
+            registry.unhealthy_upstreams(),
+            vec!["open-upstream".to_owned()]
+        );
+
+        registry.record_success("open-upstream");
+        assert!(
+            registry
+                .unhealthy_upstreams()
+                .is_empty()
+        );
     }
 }
 

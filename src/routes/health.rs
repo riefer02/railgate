@@ -7,46 +7,22 @@ pub(crate) async fn live() -> StatusCode {
 }
 
 /// Readiness is dependency-aware: a gateway that cannot authenticate anyone or
-/// whose route table has stopped refreshing is removed from rotation.
+/// whose route table has stopped refreshing is removed from rotation. The
+/// decision itself lives in `AppState::readiness_status` so the admin dashboard
+/// reports exactly the conditions this probe enforces.
 pub(crate) async fn ready(State(state): State<AppState>) -> StatusCode {
-    if state.routes.is_config_invalid() {
-        metrics::gauge!(crate::metric_names::READY).set(0.0);
-        tracing::warn!("readiness check failed: the route table was rejected by the compiler");
-        return StatusCode::SERVICE_UNAVAILABLE;
+    let status = state.readiness_status().await;
+
+    metrics::gauge!(crate::metric_names::READY).set(if status.ready { 1.0 } else { 0.0 });
+
+    if let Some(reason) = &status.reason {
+        tracing::warn!(reason = %reason, "readiness check failed");
     }
 
-    if state.routes.is_stale() {
-        metrics::gauge!(crate::metric_names::READY).set(0.0);
-        tracing::warn!(
-            "readiness check failed: route table has not refreshed within its staleness window"
-        );
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-
-    // OAuth is configured but no JWKS is cached: every bearer JWT would fail
-    // with `503` from the key-set path, so this replica cannot serve its
-    // intended traffic even though Postgres is reachable.
-    if let Some(oauth) = state.oauth.as_ref()
-        && oauth.requires_jwks_for_readiness()
-        && !oauth.jwks_ready()
-    {
-        metrics::gauge!(crate::metric_names::READY).set(0.0);
-        tracing::warn!("readiness check failed: no OAuth signing keys are cached");
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-
-    let healthy = state.readiness.check(&state.db).await;
-    metrics::gauge!(crate::metric_names::READY).set(if healthy.is_ok() { 1.0 } else { 0.0 });
-
-    match healthy {
-        Ok(()) => StatusCode::OK,
-        Err(failure) => {
-            tracing::warn!(
-                ?failure,
-                "readiness check failed: the database probe did not succeed"
-            );
-            StatusCode::SERVICE_UNAVAILABLE
-        }
+    if status.ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
     }
 }
 

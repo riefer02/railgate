@@ -125,6 +125,19 @@ impl Config {
                     .to_owned(),
             );
         }
+        if self.environment.is_production()
+            && self
+                .admin
+                .runtime_ops_url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("http://"))
+        {
+            notes.push(
+                "RUNTIME_OPS_URL uses http: the runtime operations listener is \
+                 unauthenticated; keep it on a private network"
+                    .to_owned(),
+            );
+        }
         if !self.auth.previous_peppers.is_empty() {
             notes.push(format!(
                 "AUTH_PREVIOUS_PEPPERS has {} entr{}: keys issued with those peppers still \
@@ -346,6 +359,10 @@ pub struct AdminConfig {
     pub allow_public_bind: bool,
     /// How long audit rows are kept. Zero keeps them forever.
     pub audit_retention: Duration,
+    /// The runtime's operations listener (`/ready` and `/metrics`), used by the
+    /// admin dashboard. `None` hides the runtime card. The runtime ops listener
+    /// has no authentication, so this must point at a private address.
+    pub runtime_ops_url: Option<String>,
 }
 
 /// One operator credential. The name is what the audit log records; the scopes
@@ -715,6 +732,7 @@ impl Config {
                 90_u64,
                 &mut problems,
             ))),
+            runtime_ops_url: runtime_ops_url(source.get("RUNTIME_OPS_URL"), &mut problems),
         };
 
         let rate_limit_backend = match source
@@ -1652,6 +1670,54 @@ fn validate_https_url(
     }
 }
 
+/// The runtime operations listener used by the admin dashboard. It is an
+/// origin, not an endpoint: the dashboard appends `/ready` and `/metrics`.
+/// `http` is allowed because this listener normally sits on a private network
+/// and has no transport authentication of its own.
+fn runtime_ops_url(raw: Option<String>, problems: &mut Vec<String>) -> Option<String> {
+    let raw = raw
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())?;
+
+    let Ok(url) = reqwest::Url::parse(&raw) else {
+        problems.push("RUNTIME_OPS_URL must be an absolute URL".to_owned());
+        return None;
+    };
+
+    let mut valid = true;
+
+    if !matches!(url.scheme(), "http" | "https") {
+        problems.push("RUNTIME_OPS_URL must use http or https".to_owned());
+        valid = false;
+    }
+
+    if url.host().is_none() {
+        problems.push("RUNTIME_OPS_URL must name a host".to_owned());
+        valid = false;
+    }
+
+    if !url.username().is_empty() || url.password().is_some() {
+        problems.push("RUNTIME_OPS_URL must not embed credentials".to_owned());
+        valid = false;
+    }
+
+    if url.query().is_some() || url.fragment().is_some() {
+        problems.push("RUNTIME_OPS_URL must not contain a query or fragment".to_owned());
+        valid = false;
+    }
+
+    if url.path() != "/" && !url.path().is_empty() {
+        problems.push("RUNTIME_OPS_URL must be an origin, not a path".to_owned());
+        valid = false;
+    }
+
+    valid.then(|| {
+        url.as_str()
+            .trim_end_matches('/')
+            .to_owned()
+    })
+}
+
 /// A browser origin: scheme, host, optional port, and nothing else.
 fn validate_cors_origin(raw: &str, environment: &AppEnvironment, problems: &mut Vec<String>) {
     if raw.contains('*') {
@@ -2264,6 +2330,43 @@ mod tests {
         values.insert("ADMIN_ALLOW_PUBLIC_BIND".to_owned(), "true".to_owned());
         let config = Config::from_source(&values).expect("explicit opt-in");
         assert!(config.admin.allow_public_bind);
+    }
+
+    #[test]
+    fn runtime_ops_url_is_an_origin_without_credentials() {
+        let mut values = valid_development();
+        values.insert(
+            "RUNTIME_OPS_URL".to_owned(),
+            "http://runtime.internal:8082/".to_owned(),
+        );
+
+        let config = Config::from_source(&values).expect("valid runtime origin");
+        assert_eq!(
+            config.admin.runtime_ops_url.as_deref(),
+            Some("http://runtime.internal:8082")
+        );
+
+        values.insert(
+            "RUNTIME_OPS_URL".to_owned(),
+            "http://user:secret@runtime.internal:8082".to_owned(),
+        );
+        let error = Config::from_source(&values).expect_err("credentials");
+        assert!(
+            error
+                .to_string()
+                .contains("must not embed credentials")
+        );
+
+        values.insert(
+            "RUNTIME_OPS_URL".to_owned(),
+            "http://runtime.internal:8082/ready".to_owned(),
+        );
+        let error = Config::from_source(&values).expect_err("path");
+        assert!(
+            error
+                .to_string()
+                .contains("must be an origin")
+        );
     }
 
     #[test]

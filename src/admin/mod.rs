@@ -22,12 +22,16 @@ pub(crate) mod accounts;
 pub(crate) mod audit;
 pub(crate) mod audit_read;
 pub(crate) mod cli;
+pub(crate) mod health;
 pub(crate) mod http;
 pub(crate) mod keys;
 pub(crate) mod ledger;
 pub(crate) mod ledger_anchors;
 pub(crate) mod quality;
 pub(crate) mod routes;
+
+#[cfg(test)]
+pub(crate) mod ts_bindings;
 
 #[derive(Debug, Error)]
 pub(crate) enum AdminError {
