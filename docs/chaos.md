@@ -29,13 +29,14 @@ The main-branch publish job runs this before publishing its images. Stack
 integration repeats it nightly and on manual dispatch. Nightly and extended
 manual runs also cover recovery, mixed-tenant
 queueing, the old-to-new runtime rollout, logical restore, and the
-[read-only staging proof](../deploy/staging/README.md).
+[tenant isolation staging proof](../deploy/staging/README.md).
 
 Pull requests run both workspaces' Rust suites with Postgres, the seven-case
 reference evaluation included in the runtime tests, and the format,
-architecture, dependency, schema, manifest, and alert checks. Fresh database
-tests apply the forward migrations. Migration round-trips and held-out
-evaluation run nightly and on manual CI dispatch.
+architecture, dependency, schema, manifest, alert, and browser checks.
+They also run the record-note crash and restore proof. Fresh database tests
+apply the forward migrations. Migration round-trips and held-out evaluation
+run nightly and on manual CI dispatch.
 
 `just queue-smoke` measures a quiet baseline and submits 1,024 requests to a
 single tenant with a 1,000-job cap and a slow connector. Both replicas are

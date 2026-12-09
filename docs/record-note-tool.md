@@ -27,7 +27,9 @@ The note target rejects an existing ID belonging to a different action.
 4. Add the target record to `note_data.records` and an expiring grant for the
    requester and record to `note_data.grants`. Revoke authorization by setting
    `revoked_at`. The target checks the grant in the transaction that writes the
-   note. Manage grants with the target's administrative account.
+   note. Manage grants with the target's administrative account. Use the admitted
+   tenant and the caller's `customer_id` for the record and grant.
+   [Tenant setup and onboarding](runbook.md#runtime-tenant-boundary)
 
 For a new RSA key, the following commands write the PEM and matching public JWK
 locally. Provision the paths before running them and keep the PEM with the runtime

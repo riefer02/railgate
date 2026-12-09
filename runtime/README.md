@@ -48,8 +48,8 @@ export RUNTIME_JWKS_URL=http://127.0.0.1:8099/jwks
 cd runtime && cargo run
 ```
 
-Migrations under `runtime/migrations` apply on boot. The gateway never reads
-this database.
+Local startup applies migrations under `runtime/migrations`. The gateway may
+read the completion feed using a separate read-only credential for accounting.
 
 ## Configuration
 
@@ -65,7 +65,7 @@ this database.
 | `RUNTIME_JWKS_TTL_SECS` | `300` | Key age at which background refresh begins |
 | `RUNTIME_JWKS_MAX_AGE_SECS` | `3600` | Maximum usable age of cached signing keys |
 | `RUNTIME_TENANT_CLAIM` | `tenant` | Claim mapped to the job tenant |
-| `RUNTIME_ALLOWED_TENANTS` | required with `APP_ENV=production` | Comma-separated exact tenant IDs. An explicit list restricts validated callers in any environment. The fixed connector tenant must be on the list. |
+| `RUNTIME_ALLOWED_TENANTS` | required with `APP_ENV=production` | Comma-separated organization tenant IDs. An explicit list restricts validated callers in any environment. The fixed connector tenant must be on the list. [Onboarding and rollout](../docs/runbook.md#runtime-tenant-boundary) |
 | `RUNTIME_ALLOW_SHARED_DEPLOYMENT` | `false` | Set to `true` to acknowledge a list with multiple tenants. Review administration, archives, and target access before sharing a deployment. |
 | `RUNTIME_CUSTOMER_CLAIM` | `customer_id` | Claim mapped to the data partition |
 | `RUNTIME_PARENT_REQUEST_CLAIM` | `parent_request_id` | Claim mapped to the gateway request |
@@ -188,19 +188,20 @@ tools (ADR 0012).
 
 ## Credential provider
 
-Connectors request credentials through `CredentialProvider` in
-`runtime/src/credentials.rs`. The reference connector uses `StaticTokenProvider` with
-a read-only credential. With a fixed partition the provider refuses jobs whose tenant
-or customer differs from the configured values. Scope the upstream origin and credential
-to the same partition. A multi-customer deployment or production write connector needs
-the job-scoped exchange/refresh adapter in
-[ADR 0013](../docs/adr/0013-job-scoped-connector-credentials.md).
+The read connector requests a credential through `CredentialProvider` in
+[`src/credentials.rs`](src/credentials.rs). With `APP_ENV=production`, its
+`StaticTokenProvider` requires a fixed tenant and customer partition. Scope the
+target origin and read credential to that partition. The note tool issues a
+short-lived credential for the approved action and
+the target checks the caller's record grant. Generic delegated exchange and refresh
+remain open. [Credential contract](../docs/adr/0013-job-scoped-connector-credentials.md) ·
+[Record-note tool](../docs/record-note-tool.md)
 
-## Reference connector
+## Read connector
 
-The first connector is a deliberately small read-only HTTP JSON client. It is
-enabled by `RUNTIME_CONNECTOR_BASE_URL`; without it the runtime uses
-`UnconfiguredConnector` and fails every job honestly. It accepts only:
+Set `RUNTIME_CONNECTOR_BASE_URL` to enable the read-only HTTP JSON connector.
+Read jobs fail with an unconfigured connector when that origin is unset.
+The connector accepts these inputs.
 
 ```json
 {"tool":"list","limit":50}
@@ -277,10 +278,9 @@ Configuration: `MOCK_IDP_BIND`, `MOCK_IDP_ISSUER`, `MOCK_IDP_GATEWAY_AUDIENCE`,
 key lives in [`fixtures/`](fixtures/) and is public by design. The chaos stack sets `MOCK_IDP_QUEUE_PROBE_TENANT` to give its
 fixed `queue-probe` test subject a separate tenant for the mixed-load check.
 
-Not implemented here: refresh tokens and job-bound claims (`job_id`, `run_id`).
-Those belong to the job-scoped token contract that lands with the first
-connector. The provider survey behind that decision is in
-[`docs/idp-token-exchange.md`](../docs/idp-token-exchange.md).
+The fixture issues short-lived tokens for gateway-to-runtime testing. The
+[IdP exchange survey](../docs/idp-token-exchange.md) records the open decisions
+for job-bound connector tokens and refresh.
 
 ## Telemetry and lifecycle
 
@@ -337,15 +337,10 @@ The fast gate skips the Postgres store tests when `RUNTIME_DATABASE_URL` is abse
 retained jobs and approval records, and the restore drill starts two temporary
 Postgres containers to replay a restored approval feed.
 
-## Deliberately stubbed
+## Operating limits
 
-- `engine::UnconfiguredConnector` fails every job when no connector origin is
-  configured. The read-only HTTP reference connector is the first real adapter.
-- Approval admission, decisions, per-item decisions, revocation, expiry, outcomes,
-  dashboard, retention, progress checkpoints, and the connector checkpoint are wired.
-  The egress proxy is not. A real write connector still needs the deployment scope
-  policy and audit review.
+- Workers connect directly to their configured targets. Apply network egress controls
+  at the deployment boundary. Validate the record-note scope policy and target grants
+  before enabling writes. [Record-note setup](../docs/record-note-tool.md#set-up-the-target-and-runtime)
 - Cancellation marks the job cancelled and invalidates the claim. The worker observes
   claim loss at renewal. An external system may still complete a request it accepted.
-- Job-scoped delegated tokens and refresh handles are unresolved until the production
-  IdP and connector are chosen.

@@ -186,10 +186,13 @@ must never be the only evidence that something did not happen.
 ## Storage and retention
 
 - Traces and debug logs: short retention, sampled, query-oriented.
-- Audit/evidence: durable, access-controlled, append-only. The gateway's control-plane
-  chain is the model; the runtime's stdout evidence and the gateway's best-effort
-  data-plane queue are not durable storage. Use a hash chain, WORM storage, or an
-  external anchor when the threat model includes a database writer.
+- The gateway persists control-plane audit events in its hash chain. Data-plane
+  audit takes a bounded best-effort path. Opted-in call ledgers write synchronously,
+  and a separately retained signed manifest verifies covered runs.
+  [Call-ledger anchors](ledger-anchors.md)
+- The runtime commits job state transitions and approval events to its Postgres
+  journal. Seal the required windows before retention and hold the archive and its
+  pin outside the database. [Runtime evidence archive](record-note-tool.md#seal-and-verify-runtime-evidence)
 - Retention is a product decision per event class: admission, execution, and record access
   may have different legal and operational windows. Whole-run deletion is a retention
   action and must be distinguishable from tampering. Approval records have their own
@@ -200,18 +203,11 @@ must never be the only evidence that something did not happen.
 
 ## Verification
 
-This contract is only real if CI and production prove it.
-
-1. **Schema checks in CI:** required fields, schema version, forbidden keys (tokens,
-   payloads), attribute allowlist, metric label cardinality.
-2. **Propagation tests:** a request through gateway → runtime → worker → tool produces one
-   queryable chain of spans and events.
-3. **Synthetic canary:** known IDs traverse the stack; a query asserts the gateway
-   admission event, runtime job events, and terminal state join on `request_id` and
-   `job_id`.
-4. **Chaos checks:** collector down, queue full, clock skew, worker killed. Drop counters
-   and gaps must be visible.
-5. **Coverage dashboard:** per-service emission, sampling rate, drop rate, join success.
+- `just schema-check` validates the checked-in schemas and evidence examples.
+- `just release-smoke` matches a gateway audit row to a persisted runtime job, then
+  checks approval evidence and replay classification.
+- `just test-record-note-recovery` checks independent receipts and runtime evidence
+  after a crash and restore. [Release and recovery checks](chaos.md#release-and-queue-checks)
 
 ## Ownership
 
@@ -238,9 +234,9 @@ The gateway does not keep a second evidence table. One `data_audit_events` row i
   data-plane audit remains bounded/best-effort; the opt-in ledger is the fail-closed path
   for routes that require stronger admission evidence.
 
-## Reference implementation
+## Evidence producers
 
-The gateway is the reference producer for `gateway.admission`:
+The gateway produces `gateway.admission` events.
 
 - [`schemas/evidence-event.v1.json`](../schemas/evidence-event.v1.json) is the
   language-neutral envelope. Other services do not need Rust to implement it.
@@ -279,18 +275,14 @@ runtime events in
   `principal`. Join an audit row to a run through the gateway ledger, where the
   run key is `(tenant, principal, run_id)`.
 - Reading audit is not itself audited yet.
-- Runtime evidence is written directly to stdout, not to durable storage; a
-  crash between commit and emit loses that event.
-- Approval records and their lifecycle feed commit together in Postgres. Use
-  `GET /approvals/events` for an append-only archive of lifecycle events.
-  `GET /approvals/export` remains available for snapshots of approval records.
-  Other runtime stdout events still require a separate durability policy.
+- Live stdout envelopes can be lost between the transaction commit and emission.
+  Use `job_lifecycle_evidence` and `GET /approvals/events` to recover the committed
+  job transitions and approval history. Collect stdout separately for events such as
+  checkpoint progress.
 
 ## Open questions
 
-- Do detached workers call tools through the gateway, directly, or both? Direct calls must
-  emit the same evidence envelope and enforce the same policy source.
-- Which delegated-token model survives a job that outlives the original access token:
-  re-exchange, job-scoped token, or service identity with an `act` chain?
+- Which delegated-token model should a generic connector use when a job outlives
+  the original access token?
 - Are worker retries and fan-out one job trace with links, or one trace per attempt?
 - What is the audit retention and external-anchor policy for this deployment?

@@ -231,12 +231,12 @@ clock skew, and the tenant/customer/parent claim names are configuration.
   signed anchors cover its own opted-in call ledger. Operators can seal runtime journal
   windows separately and compare them with a restored journal and independent note
   receipts. The seal covers evidence visible when it was taken. [Runtime evidence archive](docs/record-note-tool.md#seal-and-verify-runtime-evidence)
-- **Deployment isolation.** With `APP_ENV=production`, the runtime requires an explicit
-  list of admitted tenants. Multiple tenants require a startup acknowledgement. Job and
-  approval access stays tenant-scoped. Job owners need their original customer grant.
-  Approvers can act across customers within their tenant.
-  Use one organization per deployment until shared administration, archive access, and
-  connector isolation have been verified for that deployment. [Runbook](docs/runbook.md#runtime-tenant-boundary)
+- **Deployment isolation.** `RUNTIME_ALLOWED_TENANTS` lists organization tenant IDs.
+  The IdP and target grants govern users and data partitions within an admitted tenant.
+  Adding an organization to a shared runtime requires a configuration rollout and
+  an explicit acknowledgement. Use one organization per deployment until shared
+  administration, archives, and target access have been verified.
+  [Tenant setup and onboarding](docs/runbook.md#runtime-tenant-boundary)
 
 `just test-record-note-recovery` exercises the target write, grant refusal, a worker
 killed after the target commits, a runtime restore, and receipt reconciliation on
@@ -572,12 +572,10 @@ for an admin token with `config:read`, keeps it in memory for the page, and poll
 attention list, then four vitals and a compact row per subsystem — readiness, database,
 route table, authentication, upstreams, audit/ledger, traffic, and (when
 `RUNTIME_OPS_URL` is set) the runtime. Rows expand in place for the full facts and
-explanation; the traffic row adds a browser-sampled requests/sec chart, and inventory sits
-behind a collapsed disclosure. A failure is therefore visible without reading a metric
-dump, and detail is available without permanently adding it to the page. The traffic
-verdict is a five-minute rolling window sampled every 15 seconds in-process; detail
+explanation. The traffic chart and verdict use the same five-minute series sampled every
+15 seconds in the gateway process. Inventory sits behind a collapsed disclosure. Detail
 counters are per replica and since that replica started. Fleet-wide rates and history
-remain Prometheus' job. The JSON snapshot is also scriptable:
+remain Prometheus' job. Use the JSON endpoint from scripts as well.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" localhost:9090/v1/system/health | jq .status
