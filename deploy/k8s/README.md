@@ -1,7 +1,9 @@
 # Kubernetes manifests
 
 For a repeatable first deployment into a shared cluster, use
-[assisted organization onboarding](onboarding/README.md).
+[assisted organization onboarding](onboarding/README.md). The guide also
+describes [tenant boundaries](onboarding/README.md#deployment-and-tenant-boundaries)
+and [shared infrastructure outages](onboarding/README.md#operate-a-fleet-of-deployments).
 
 Apply order: `configmap.yaml`, `secret.yaml` (from `secret.example.yaml`),
 `deployment.yaml`, `service.yaml`, `scaling.yaml`, `networkpolicy.yaml`. The runtime

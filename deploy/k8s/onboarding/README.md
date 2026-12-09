@@ -4,6 +4,30 @@ Use this procedure to give one organization a gateway and runtime in its own
 namespace. Each organization uses its own databases, credential roles, and
 configured tenant. All organizations can use the same verified image pair.
 
+## Deployment and tenant boundaries
+
+The default operating model is one Railgate deployment per organization. An
+organization's deployment consists of gateway and runtime replicas, their
+databases, and scoped credentials. Several deployments can share a Kubernetes
+cluster, ingress, Postgres server, identity provider, and secret manager.
+Kubernetes RBAC, network policies, and database grants scope access.
+Availability depends on the shared services each deployment uses.
+
+A hosted application can offer one sign-in and one customer portal. The portal
+checks the user's organization membership and selects the organization's
+gateway from trusted deployment records. An optional subdomain can select a
+route through a shared ingress. The gateway and runtime still validate the
+caller and tenant. The portal can show organization-scoped job and approval
+status through the runtime API, subject to job ownership and approver roles.
+Keep the gateway admin dashboard and runtime operations console private to
+operators.
+
+The workflow in this guide starts with an operator and prepared platform
+inputs. A subscription product supplies its own signup, billing, organization
+membership, and provisioning trigger. It can invoke the same workflow after
+approving an organization and make the workspace available after the canary
+passes.
+
 ## Prepare the platform inputs
 
 - Use an existing Kubernetes context with the ingress, monitoring, operator,
@@ -95,3 +119,27 @@ The platform team retains ownership of database and Secret creation, IdP
 membership, ingress, backup scheduling, and credential rotation. To rotate a
 Secret that supplies environment variables, sync it through the secret manager
 and roll the affected workload.
+
+## Operate a fleet of deployments
+
+Keep one deployment record per organization with its tenant ID, cluster,
+namespace, endpoint, database and secret references, running image digests, and
+last canary and restore results. Keep the desired image pair and non-secret
+settings in version control or the deployment system. Reuse the same verified
+image pair across organizations. Roll it out to a canary deployment first, then
+promote in batches. The gateway and runtime databases hold each organization's
+durable state across pod replacements and releases.
+
+| Fault | Impact and recovery |
+| --- | --- |
+| Gateway or runtime pod fails | Healthy replicas can serve while the pod is replaced. The runtime recovers abandoned jobs after the lease expires and the sweep runs. Check target receipts before retrying an uncertain write. |
+| Worker node or availability zone fails | Replicas spread across healthy nodes can keep serving if the dependencies and capacity remain available. Zone tolerance depends on workload placement and the availability of Postgres, ingress, and the IdP. |
+| A cluster or shared dependency fails | Every organization that relies on that dependency can be affected. A cluster replacement needs its deployment configuration, credential access, and recoverable databases. Compare the restored state with retained evidence and use target receipts to reconcile uncertain writes. |
+
+Measure upgrade and recovery time with one representative deployment before
+expanding the fleet. Use Prometheus for fleet health and the private Railgate
+dashboards for replica and runtime operations. If the outage impact of one
+cluster exceeds the recovery objectives, divide organizations among independently
+recoverable clusters and database groups. Shared ingress, identity providers,
+and other common dependencies can still affect multiple groups. [Fleet monitoring](../../../docs/adr/0018-fleet-metrics.md) ·
+[Backup and restore rehearsal](../../../docs/runbook.md#back-up-and-restore)
