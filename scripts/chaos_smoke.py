@@ -657,7 +657,7 @@ def full_smoke() -> int:
             status, body = http_raw(f"{GATEWAY}{path}", gateway_token)
             assert status == 404, (path, status, body[:200])
         status, body = http_raw(f"{RUNTIME_OPS}/dashboard", None)
-        assert status == 200 and "Runtime approvals" in body, (status, body[:200])
+        assert status == 200 and "Runtime operations" in body, (status, body[:200])
         status, value = http(
             "GET", f"{GATEWAY}/agent/approvals?limit=1", token=gateway_token
         )
