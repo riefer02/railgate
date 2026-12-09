@@ -275,9 +275,11 @@ here.
 - **Audit verification is O(rows) and manual.** It pages, so memory is bounded, but a
   multi-million-row chain is a scheduled maintenance job, not a request-time check.
   `admin ledger verify` is the same shape for one run or a tenant.
-- **Ledger retention deletes whole runs.** A run older than the data-audit retention
-  window disappears as a unit, so every retained chain starts at `seq = 1`. The cost is
-  explicit: deleting a whole run is indistinguishable from retention.
+- **Ledger retention deletes whole runs.** Eligible runs disappear as a unit, so
+  every retained chain starts at `seq = 1`. Plain verification walks surviving rows.
+  Verification against an independently retained manifest and tip distinguishes
+  an anchored run with a confirmed prune tombstone from a missing anchored run.
+  [Ledger anchors](ledger-anchors.md)
 - **Run count is caller-controlled.** A caller can choose a fresh `X-Run-Id` and create
   another `run_state` row and chain; retention and the tenant/user rate limits bound the
   growth. A fresh run gets new per-run counters. An opt-in daily principal ceiling

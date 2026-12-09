@@ -3,7 +3,11 @@
 import base64
 from copy import deepcopy
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+
+import yaml
 
 import provision_organization as onboarding
 
@@ -73,6 +77,24 @@ class FakeCluster(onboarding.Kubectl):
 
 
 class ProvisionTests(unittest.TestCase):
+    def test_plan_only_trusts_configured_ingress_proxy_ranges(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "organization.yaml"
+            document = yaml.safe_load((REPO / "onboarding" / "organization.example.yaml").read_text())
+            document["network"]["trusted_proxies"] = ["192.0.2.10/32", "2001:db8::/64"]
+            path.write_text(yaml.safe_dump(document))
+            objects = onboarding.resources(onboarding.read_spec(path))
+            gateway = next(obj for obj in objects if obj["kind"] == "ConfigMap"
+                           and obj["metadata"]["name"] == "api-gateway")
+            self.assertEqual(gateway["data"]["TRUSTED_PROXIES"], "192.0.2.10/32,2001:db8::/64")
+
+            for unsafe_range in ("0.0.0.0/0", "::/0"):
+                with self.subTest(unsafe_range=unsafe_range):
+                    document["network"]["trusted_proxies"] = [unsafe_range]
+                    path.write_text(yaml.safe_dump(document))
+                    with self.assertRaisesRegex(onboarding.ProvisionError, "default route"):
+                        onboarding.read_spec(path)
+
     def test_plan_uses_separate_namespaces_and_preserves_the_runtime_boundary(self):
         first = spec()
         second = ("second-org", *first[1:])

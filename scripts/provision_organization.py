@@ -109,8 +109,11 @@ def read_spec(path):
     else:
         raise ProvisionError("connector kind must be read or record-note")
 
-    network = mapping(raw.get("network", {}), (), ("gateway_https", "runtime_https", "postgres"))
-    return org, images, identity, connector, {k: cidrs(v) for k, v in network.items()}
+    network = mapping(raw.get("network", {}), (), ("gateway_https", "runtime_https", "postgres", "trusted_proxies"))
+    networks = {key: cidrs(value) for key, value in network.items()}
+    if {"0.0.0.0/0", "::/0"}.intersection(networks.get("trusted_proxies", [])):
+        raise ProvisionError("network.trusted_proxies cannot include a default route")
+    return org, images, identity, connector, networks
 
 
 def namespace_name(org):
@@ -194,6 +197,7 @@ def migration_policy(policy):
 def resources(spec):
     org, images, identity, connector, network = spec
     configs = environment(org, identity, connector)
+    configs["api-gateway"]["TRUSTED_PROXIES"] = ",".join(network.get("trusted_proxies", []))
     candidates = []
     for filename in INPUT_FILES:
         with (MANIFESTS / filename).open() as source:

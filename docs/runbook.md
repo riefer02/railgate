@@ -650,6 +650,11 @@ job's terminal state. Escalate if the target cannot establish the result.
 
 ## Run the configured-target release canary
 
+For `record-note`, use the [note canary](../deploy/k8s/onboarding/README.md#verify-the-configured-connector).
+The decision endpoint checks the approver's role and tenant. The worker checks
+the action's required scopes against the admission grant before dispatch. An
+allowed decision can return `202` and the worker can still refuse the action.
+
 Use a short-lived bearer token for a dedicated read-only fixture partition.
 Set `RUNTIME_CANARY_TOKEN` through the deployment's secret mechanism. Point the
 canary at the gateway's configured runtime route to exercise token exchange,

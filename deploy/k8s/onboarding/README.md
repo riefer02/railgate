@@ -35,11 +35,17 @@ passes.
   The namespace policies require a CNI that enforces them. List the IdP and
   connector HTTPS address ranges in the organization file. Include the
   Postgres range as well if it is outside the cluster's `data` namespace.
+  Set `network.trusted_proxies` to the ingress peer CIDRs the gateway actually
+  sees. For direct traffic, leave the list empty. An empty list behind an edge
+  proxy makes calls share its per-IP bucket and records its address in audit.
 - Provision two empty databases and separate schema-owner and serving logins
   for each. Give each serving login access to its database and schema, with
   table, sequence, and migration-history privileges for its service. Set default
   privileges for the schema owner before migrations so the serving login can
   use new tables and sequences. Keep the four logins scoped to this organization.
+  Verify each login's database grants before onboarding. The Secret preflight
+  compares connection settings within one organization. Record database ownership
+  in the deployment inventory and enforce access with Postgres grants.
 - Configure tenant and user membership at the IdP. Set up the gateway token
   exchange client and distinct gateway and runtime audiences. The IdP must
   preserve the tenant, customer, and granted scopes in the exchanged token.
@@ -103,9 +109,7 @@ ingress.
 
 Point the organization's private app route or ingress hostname at the
 `api-gateway` Service in its namespace. Keep the admin and runtime-operations
-Services private. Run a configured-target canary with an organization user
-token and verify another tenant's token cannot use the route before opening
-traffic. [Canary and rollout checks](../../../docs/runbook.md#publish-and-promote-a-release)
+Services private.
 
 If a migration fails, correct the cause and rerun the same `apply`. SQLx skips
 completed migrations. The command prints the generated Job name for inspection
@@ -119,6 +123,47 @@ The platform team retains ownership of database and Secret creation, IdP
 membership, ingress, backup scheduling, and credential rotation. To rotate a
 Secret that supplies environment variables, sync it through the secret manager
 and roll the affected workload.
+
+## Checklist before opening traffic
+
+- Record the organization and its dedicated database pair in the deployment
+  inventory. Confirm the serving and migration logins cannot connect to other
+  organizations' databases.
+- Verify both image attestations against the expected source commit. Record the
+  pair of digests and confirm both deployments are ready.
+- Exercise the configured connector through the edge using the procedure below.
+  Confirm the gateway attributes the request to the caller, and verify a
+  foreign tenant's token cannot use the route. Confirm only operators can reach
+  the administration and runtime operations listeners.
+- Set the organization's retention windows and schedule encrypted backups of
+  both databases. Record who can access the backups, archives, and signing
+  keys. Schedule evidence exports before the corresponding retention deadlines
+  and retain them separately from the source databases. Rehearse a restore and
+  compare the restored state with independently retained evidence and target
+  receipts. [Backup and restore](../../../docs/runbook.md#back-up-and-restore) ·
+  [Runtime evidence archive](../../../docs/record-note-tool.md#seal-and-verify-runtime-evidence) ·
+  [Gateway call-ledger anchors](../../../docs/ledger-anchors.md)
+
+### Verify the configured connector
+
+For `read`, use the [read canary](../../../docs/runbook.md#run-the-configured-target-release-canary)
+with the edge URL, a token scoped to the fixture partition, and its expected
+result.
+
+For `record-note`, use a dedicated fixture record and distinct requester and
+approver tokens for the organization. Grant the requester access to the fixture
+record at the target. Use the short-lived gateway tokens at the edge.
+
+1. Submit the [note input](../../../docs/record-note-tool.md#set-up-the-target-and-runtime)
+   to `POST /agent/jobs` with a fresh `note_id` and a stable `Idempotency-Key`
+   for this test. Save the job ID. Confirm `GET /agent/jobs/{jobId}` reaches
+   `awaiting_approval` and that the target has no receipt for the fixture note.
+2. Use the approver token on `GET /agent/jobs/{jobId}/approvals` to obtain the
+   approval ID. Send `{"decision":"allow"}` to
+   `POST /agent/approvals/{approvalId}/decision` and expect `202`.
+3. Confirm the job reaches `succeeded`. Compare the `target_receipt` in the
+   approval event feed with the independent receipt for the fixture `note_id`.
+   Keep the result with the rollout record. [Read an independent receipt](../../../docs/record-note-tool.md#reconcile-a-lost-confirmation)
 
 ## Operate a fleet of deployments
 

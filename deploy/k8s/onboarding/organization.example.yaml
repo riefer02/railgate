@@ -21,6 +21,8 @@ connector:
   # A read connector uses kind: read, customer: customer-a, and an optional
   # collection_path. Inject its dedicated token into the api-runtime Secret.
 network:
+  # CIDRs of the trusted ingress peers as seen by the gateway. Empty for direct traffic.
+  trusted_proxies: []
   gateway_https: [198.51.100.0/24]
   runtime_https: [198.51.100.0/24, 203.0.113.0/24]
   postgres: []

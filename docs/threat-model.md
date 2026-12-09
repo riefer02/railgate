@@ -72,7 +72,9 @@ never reads the gateway database. It inherits these risks:
   `X-Forwarded-*` advisories by stripping client-supplied values.
 - OAuth is delegated to the customer's identity provider. The gateway validates
   tokens and never issues them.
-- The database is on a private network and its credentials are injected from a secret store.
+- Databases use a private network and credentials from a secret store. Both services
+  require `sslmode=verify-full` with `APP_ENV=production`. Operators provision the CA
+  trust and scope database grants to each deployment.
 - Operators are identified by named admin tokens; scopes bound what each may do, but all
   scopes are still coarse (`config:write` covers every route and upstream).
 - Operate one organization per deployment. Starting the runtime with multiple
@@ -87,7 +89,6 @@ never reads the gateway database. It inherits these risks:
   divides a static budget.
 - A durable sink for data-plane audit; the in-process queue still drops under sustained
   overload by design.
-- TLS verification for the Postgres connection, or a deployment check that requires it.
 - Tool-schema pinning and drift alerts. Generic delegated OAuth exchange and
   discovery for runtime connectors remain open.
 - Opaque-token introspection, with an explicit outage policy.
