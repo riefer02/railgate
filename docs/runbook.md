@@ -816,6 +816,10 @@ run, leave `RUNTIME_OPS_BIND` unset.
 
 ### Runtime tenant boundary
 
+The [assisted organization workflow](../deploy/k8s/onboarding/README.md)
+prepares a namespace, applies migrations, and rolls out a single-organization
+gateway and runtime from a verified release pair.
+
 The runtime uses the signed `tenant` claim as the organization boundary for jobs,
 approvals, and their evidence. The signed `customer_id` claim identifies a data
 partition within that tenant. Give organizations that need isolation from each

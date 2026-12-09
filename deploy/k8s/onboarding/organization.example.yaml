@@ -1,0 +1,26 @@
+# Non-secret settings for one assisted onboarding. Copy this to .local/ and
+# replace the IdP, target, network, and image values before applying.
+organization: example-org
+images:
+  # Verified release e0cc6a6. Promote both digests together.
+  gateway: ghcr.io/riefer02/railgate/api-gateway@sha256:1aafc43e80a47c9241de450f35e484c8571d5ff4a9988db2de3c7467e0b45198
+  runtime: ghcr.io/riefer02/railgate/api-runtime@sha256:774b1db1f154fa6d46d0fa28b3df0ca657d69302ab2e1541b0537b2f5239673c
+identity:
+  issuer: https://identity.example.org
+  jwks_url: https://identity.example.org/keys
+  token_endpoint: https://identity.example.org/token
+  client_id: example-org-gateway-broker
+  gateway_audience: https://org.example.org/api
+  gateway_resource: https://org.example.org/api
+  runtime_audience: example-org-runtime
+  # Optional IdP-specific scope request for the gateway-to-runtime exchange.
+  exchange_scope: runtime-audience records:note:write
+connector:
+  kind: record-note
+  url: https://notes.example.org
+  # A read connector uses kind: read, customer: customer-a, and an optional
+  # collection_path. Inject its dedicated token into the api-runtime Secret.
+network:
+  gateway_https: [198.51.100.0/24]
+  runtime_https: [198.51.100.0/24, 203.0.113.0/24]
+  postgres: []
