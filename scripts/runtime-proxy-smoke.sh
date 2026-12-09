@@ -91,7 +91,7 @@ TOKEN=$(curl -fsS -X POST http://127.0.0.1:8099/token \
     python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 
 curl -fsS -H "authorization: Bearer $TOKEN" \
-    http://127.0.0.1:8080/agent/dashboard | grep -q "Runtime approvals"
+    http://127.0.0.1:8080/agent/dashboard | grep -q "Runtime operations"
 curl -fsS -H "authorization: Bearer $TOKEN" \
     "http://127.0.0.1:8080/agent/approvals?limit=1" >/dev/null
 
