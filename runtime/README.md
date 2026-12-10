@@ -177,7 +177,9 @@ same JSON endpoints; `/dashboard.js` is its compiled TypeScript asset. It opens 
 live queue-and-workers panel built from `/ops/summary`. The page keeps a
 strict `script-src 'self'` policy instead of inline script. It prompts for a bearer token
 and keeps it only in page memory; it is a read model plus the decision/revoke actions, not
-a second source of truth. With
+a second source of truth. The token must be issued for the runtime audience
+(`RUNTIME_AUDIENCE`), the same audience the job API validates, not the gateway's
+audience. With
 `RUNTIME_OPS_BIND` set, `just runtime-route` proxies only the job API under `/agent`;
 the dashboard stays on the private operations port and never crosses the gateway.
 

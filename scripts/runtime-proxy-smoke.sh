@@ -89,12 +89,16 @@ TOKEN=$(curl -fsS -X POST http://127.0.0.1:8099/token \
     -d grant_type=password -d username=user-1 \
     -d audience=http://127.0.0.1:8080/mcp |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+# The operations listener validates the runtime audience, not the gateway's.
+RUNTIME_TOKEN=$(curl -fsS -X POST http://127.0.0.1:8099/token \
+    -d grant_type=password -d username=user-1 -d audience=runtime |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 
 curl -fsS -H "authorization: Bearer $TOKEN" \
     http://127.0.0.1:8082/dashboard | grep -q "Runtime operations"
 # The console is served by the operations listener and fetches approvals from
 # that same origin; both must work there, not through the API route.
-curl -fsS -H "authorization: Bearer $TOKEN" \
+curl -fsS -H "authorization: Bearer $RUNTIME_TOKEN" \
     "http://127.0.0.1:8082/approvals?limit=1" >/dev/null
 curl -fsS -H "authorization: Bearer $TOKEN" \
     "http://127.0.0.1:8080/agent/approvals?limit=1" >/dev/null
