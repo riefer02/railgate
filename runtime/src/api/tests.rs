@@ -1178,6 +1178,33 @@ async fn a_replayed_idempotency_key_returns_the_same_job() {
 }
 
 #[tokio::test]
+async fn an_idempotency_replay_may_echo_the_resolved_customer() {
+    // The token grants customer-1 and the first request omits the body field.
+    // Echoing the same granted customer on the retry is the same admission.
+    let app = app();
+    let first = app
+        .clone()
+        .oneshot(post_with("delta", Some("k-customer"), IDEMPOTENT_BODY))
+        .await
+        .expect("first");
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let first_id = first.headers()["x-runtime-job-id"].clone();
+
+    let replay = app
+        .oneshot(post_with(
+            "delta",
+            Some("k-customer"),
+            r#"{"type":"report.generate","input":{},"customer_id":"customer-1"}"#,
+        ))
+        .await
+        .expect("replay");
+
+    assert_eq!(replay.status(), StatusCode::ACCEPTED);
+    assert_eq!(replay.headers()["x-runtime-job-created"], "false");
+    assert_eq!(replay.headers()["x-runtime-job-id"], first_id);
+}
+
+#[tokio::test]
 async fn a_replayed_key_with_a_different_body_is_a_conflict() {
     let app = app();
     let first = app

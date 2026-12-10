@@ -323,7 +323,7 @@ async fn create_job(
         .policy
         .action_scopes_for(&body.job_type)
         .to_vec();
-    let idempotency = idempotency(&headers, &body)?;
+    let idempotency = idempotency(&headers, &body, customer_id.as_deref())?;
     let (parent_trace_id, parent_span_id, parent_trace_flags) = trace_context(&headers);
     let requires_approval = target.is_some() || state.policy.requires(&body.job_type);
     let new = NewJob {
@@ -1050,7 +1050,11 @@ fn trace_context(headers: &HeaderMap) -> (Option<String>, Option<String>, Option
     )
 }
 
-fn idempotency(headers: &HeaderMap, body: &CreateJob) -> Result<Option<Idempotency>, ApiError> {
+fn idempotency(
+    headers: &HeaderMap,
+    body: &CreateJob,
+    customer_id: Option<&str>,
+) -> Result<Option<Idempotency>, ApiError> {
     let Some(value) = headers.get("idempotency-key") else {
         return Ok(None);
     };
@@ -1066,19 +1070,23 @@ fn idempotency(headers: &HeaderMap, body: &CreateJob) -> Result<Option<Idempoten
 
     Ok(Some(Idempotency {
         key: key.to_owned(),
-        request_hash: request_hash(body)?,
+        request_hash: request_hash(body, customer_id)?,
     }))
 }
 
-fn request_hash(body: &CreateJob) -> Result<[u8; 32], ApiError> {
+fn request_hash(body: &CreateJob, customer_id: Option<&str>) -> Result<[u8; 32], ApiError> {
     use sha2::Digest as _;
 
+    // Hash the customer the request resolves to, not the raw body field. A
+    // token grant plus an omitted body field and an explicit echo of that same
+    // grant are the same admission, so a retry must not become a conflict.
+    //
     // `serde_json::Map` is a `BTreeMap` by default, so this is canonical for
     // the same request regardless of key insertion order.
     let material = serde_json::json!({
         "type": body.job_type,
         "input": body.input,
-        "customer_id": body.customer_id,
+        "customer_id": customer_id,
     });
     let bytes = serde_json::to_vec(&material)
         .map_err(|_| ApiError::internal("could not hash the request"))?;
