@@ -133,6 +133,10 @@ class ProvisionTests(unittest.TestCase):
             container = job["spec"]["containers"][0]
             self.assertEqual(serving["image"], container["image"])
             self.assertEqual(f"{service}-migrate", container["env"][0]["valueFrom"]["secretKeyRef"]["name"])
+            self.assertNotIn(
+                "envFrom", container,
+                "a migration Job must not inherit the serving credential environment",
+            )
 
     def test_secret_preflight_rejects_shared_databases_and_privileged_serving_login(self):
         values = secrets()

@@ -29,11 +29,13 @@ pub(crate) async fn prune_audit(
     .unwrap_or(100 * 365 * 86_400);
     let cutoff = OffsetDateTime::now_utc() - time::Duration::seconds(seconds);
 
-    // Prune under the chain lock and only as a prefix. Deleting by
-    // `occurred_at` alone can remove a middle row if the clock moved, and a
-    // hole in the chain is indistinguishable from tampering to `verify`.
-    // Batches release the advisory lock between statements: an unbounded
-    // DELETE held it for the whole range and blocked every audit write.
+    // Prune under the chain lock and only as a strict id prefix: everything
+    // before the oldest row that is still inside the window. Deleting by
+    // `occurred_at` alone can remove a middle row if a replica's clock (or an
+    // outbox replay) ordered timestamps differently from ids, and a hole in
+    // the chain is indistinguishable from tampering to `verify`. Batches
+    // release the advisory lock between statements: an unbounded DELETE held
+    // it for the whole range and blocked every audit write.
     let mut removed = 0_u64;
 
     loop {
@@ -52,10 +54,10 @@ pub(crate) async fn prune_audit(
             "DELETE FROM audit_events
              WHERE id IN (
                  SELECT id FROM audit_events
-                 WHERE id <= (
-                     SELECT COALESCE(MAX(id), 0) FROM audit_events WHERE occurred_at < $1
+                 WHERE id < COALESCE(
+                     (SELECT MIN(id) FROM audit_events WHERE occurred_at >= $1),
+                     (SELECT MAX(id) + 1 FROM audit_events)
                  )
-                   AND occurred_at < $1
                  ORDER BY id
                  LIMIT $2
              )",

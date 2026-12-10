@@ -217,7 +217,10 @@
         accept: "application/json"
       },
       cache: "no-store",
-      redirect: "error"
+      redirect: "error",
+      // A blackholed admin listener must surface as a failed refresh, not as a
+      // console that stays disabled forever.
+      signal: AbortSignal.timeout(1e4)
     });
     let body;
     try {

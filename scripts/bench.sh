@@ -36,6 +36,13 @@ LOADGEN="./target/release/examples/loadgen"
 echo "building release binaries…"
 cargo build --release --locked --quiet --bin api-gateway --example stub_upstream --example loadgen
 
+for port in "$PORT" "$STUB_PORT"; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    echo "port ${port} is already in use; set PORT/STUB_PORT to free ports" >&2
+    exit 1
+  fi
+done
+
 cleanup() {
   [[ -n "${GATEWAY_PID:-}" ]] && kill "$GATEWAY_PID" 2>/dev/null || true
   [[ -n "${STUB_PID:-}" ]] && kill "$STUB_PID" 2>/dev/null || true
@@ -54,10 +61,24 @@ RATE_LIMIT_USER_PER_MINUTE=0 \
 GATEWAY_PID=$!
 
 echo "waiting for the gateway…"
+ready=false
 for _ in $(seq 1 60); do
-  if curl -sf -o /dev/null "http://127.0.0.1:${PORT}/health"; then break; fi
+  if ! kill -0 "$GATEWAY_PID" 2>/dev/null; then
+    echo "gateway exited during startup:" >&2
+    tail -20 /tmp/api-gateway-bench.log >&2
+    exit 1
+  fi
+  if curl -sf -o /dev/null "http://127.0.0.1:${PORT}/health"; then
+    ready=true
+    break
+  fi
   sleep 0.25
 done
+if [[ "$ready" != true ]]; then
+  echo "gateway did not become healthy:" >&2
+  tail -20 /tmp/api-gateway-bench.log >&2
+  exit 1
+fi
 
 "$BIN" admin upstream put benchmark \
   --base-url "http://127.0.0.1:${STUB_PORT}" --timeout-ms 5000 >/dev/null

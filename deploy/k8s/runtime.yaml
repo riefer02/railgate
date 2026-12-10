@@ -20,13 +20,21 @@ data:
   RUNTIME_APPROVAL_RETENTION_DAYS: "90"
   RUNTIME_ACTION_SCOPES: ""
   RUNTIME_REQUIRED_SCOPES: ""
-  # Production requires a connector. Configure its approved origin and partition.
+  # Production requires exactly one job backend. The runtime will not start
+  # with both commented out. Configure the reference connector origin, its
+  # fixed tenant/customer partition, or the record-note tool instead.
   # RUNTIME_CONNECTOR_BASE_URL: https://api.example.com
+  # RUNTIME_CONNECTOR_TENANT: example-tenant
+  # RUNTIME_CONNECTOR_CUSTOMER: example-customer
   # RUNTIME_CONNECTOR_COLLECTION_PATH: /records
   # RUNTIME_CONNECTOR_MAX_RESPONSE_BYTES: "1048576"
   # RUNTIME_CONNECTOR_TIMEOUT_MS: "30000"
   # A static token is not job-scoped; leave this false for a real deployment.
   # RUNTIME_CONNECTOR_ALLOW_STATIC_TOKEN: "false"
+  # Alternative backend: the record-note tool. Enabling it also requires
+  # records.note.create in RUNTIME_APPROVAL_TYPES and in RUNTIME_ACTION_SCOPES,
+  # plus RUNTIME_NOTE_TOOL_SIGNING_KEY_PEM from the Secret.
+  # RUNTIME_NOTE_TOOL_URL: https://notes.example.com
   RUNTIME_WORKER_CONCURRENCY: "4"
   RUNTIME_TENANT_RUNNING_LIMIT: "4"
   RUNTIME_DB_MAX_CONNECTIONS: "10"
@@ -63,7 +71,9 @@ spec:
       labels:
         app.kubernetes.io/name: api-runtime
     spec:
-      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      # RUNTIME_SHUTDOWN_DRAIN_MS defaults to 25s; leave room to exit.
+      terminationGracePeriodSeconds: 40
       topologySpreadConstraints:
         - maxSkew: 1
           minDomains: 2

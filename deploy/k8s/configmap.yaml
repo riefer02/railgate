@@ -24,10 +24,11 @@ data:
   UPSTREAM_REQUIRE_HTTPS: "true"
   ROUTE_REFRESH_INTERVAL_MS: "2000"
   RATE_LIMIT_BACKEND: local
-  # Per-replica limits are divided by this value. Match the HPA maximum so the
-  # cluster-wide ceiling is never above the configured rate; a shared limiter
-  # is still the real fix.
-  RATE_LIMIT_REPLICAS: "5"
+  # Per-replica limits are divided by this value. Cover the HPA maximum (5)
+  # plus the rolling-update surge (maxSurge: 1) so the cluster-wide ceiling
+  # still holds while a sixth pod exists; a shared limiter is still the real
+  # fix.
+  RATE_LIMIT_REPLICAS: "6"
   RATE_LIMIT_IP_PER_MINUTE: "600"
   RATE_LIMIT_TENANT_PER_MINUTE: "6000"
   RATE_LIMIT_USER_PER_MINUTE: "600"

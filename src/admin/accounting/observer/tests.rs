@@ -19,7 +19,8 @@ async fn observes_only_produced_outputs_and_replays_without_duplicate_charges() 
         "CREATE TEMP TABLE jobs (id uuid, tenant_id text, subject text, updated_at timestamptz,
                                  state text, outcome text);
          CREATE TEMP VIEW output_completion_feed AS
-         SELECT id, tenant_id, subject, updated_at AS completed_at, starts_with(outcome, '{') AS is_extraction
+         SELECT id, tenant_id, subject, updated_at AS completed_at, starts_with(outcome, '{') AS is_extraction,
+                '1'::text::xid8 AS writer_xid
          FROM jobs WHERE state = 'succeeded' AND outcome IS NOT NULL;",
     )
     .execute(&runtime)
@@ -113,7 +114,8 @@ async fn cutover_skips_legacy_completions_without_job_ids() {
         .unwrap();
     sqlx::query(
         "CREATE TEMP TABLE output_completion_feed
-         (id uuid, tenant_id text, subject text, completed_at timestamptz, is_extraction bool)",
+         (id uuid, tenant_id text, subject text, completed_at timestamptz, is_extraction bool,
+          writer_xid xid8 NOT NULL DEFAULT '1'::text::xid8)",
     )
     .execute(&runtime)
     .await
@@ -188,8 +190,8 @@ async fn observer_attaches_previously_copied_attempts_when_raw_rows_are_gone() {
             id,
             tenant_id: key.tenant.clone(),
             subject: Some("fixture".to_owned()),
-            completed_at: OffsetDateTime::now_utc(),
             is_extraction: false,
+            writer_xid: "1".to_owned(),
         },
     )
     .await

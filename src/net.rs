@@ -47,22 +47,23 @@ impl TrustedProxies {
         }
 
         // `X-Forwarded-For: client, proxy1, proxy2` — nearest hop is rightmost.
-        for value in headers
+        // Fields are legal to repeat, and a proxy may append a new field
+        // instead of extending the first. Flatten them in header order before
+        // walking from the end; otherwise a caller-supplied first field wins
+        // over the address the trusted proxy appended.
+        let chain: Vec<&str> = headers
             .get_all("x-forwarded-for")
             .iter()
-        {
-            let Ok(value) = value.to_str() else {
-                continue;
-            };
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .map(str::trim)
+            .collect();
 
-            for candidate in value.split(',').rev() {
-                let candidate = candidate.trim();
-
-                if let Ok(address) = candidate.parse::<IpAddr>()
-                    && !self.contains(address)
-                {
-                    return address;
-                }
+        for candidate in chain.into_iter().rev() {
+            if let Ok(address) = candidate.parse::<IpAddr>()
+                && !self.contains(address)
+            {
+                return address;
             }
         }
 
@@ -161,6 +162,27 @@ mod tests {
         let client = proxies.client_ip("10.0.0.7".parse().unwrap(), &forwarded);
 
         assert_eq!(client, "203.0.113.9".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn repeated_forwarding_fields_are_walked_as_one_chain() {
+        // A proxy may append a new X-Forwarded-For field rather than extend
+        // the caller's. The nearest (last) field is the one it wrote; the
+        // caller-supplied first field must not win.
+        let proxies = trusted(&["10.0.0.1"]);
+        let forwarded = headers(&[
+            ("x-forwarded-for", "203.0.113.9"),
+            ("x-forwarded-for", "198.51.100.4"),
+        ]);
+
+        let client = proxies.client_ip("10.0.0.1".parse().unwrap(), &forwarded);
+
+        assert_eq!(
+            client,
+            "198.51.100.4"
+                .parse::<IpAddr>()
+                .unwrap()
+        );
     }
 
     #[test]

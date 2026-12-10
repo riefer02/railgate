@@ -59,6 +59,9 @@ pub struct AppState {
     pub metrics: PrometheusHandle,
     pub heartbeat: Heartbeat,
     pub worker_stale: Duration,
+    /// Last sampled operations snapshot; `/ops/summary` serves it instead of
+    /// repeating the aggregates on every scrape.
+    pub ops: Arc<crate::ops::SnapshotCache>,
 }
 
 /// The admission policy. Approval gates; it never grants a scope the caller did
@@ -151,7 +154,9 @@ impl FromRequestParts<AppState> for Authenticated {
 /// `ops_router` on separate ports so a prefix proxy cannot reach health,
 /// metrics, or the dashboard.
 pub fn router(state: AppState) -> Router {
-    api_router(state.clone()).merge(ops_router(state))
+    // The approval routes are already on `api_router`, so merge only the
+    // operational routes here; merging `ops_router` would duplicate them.
+    api_router(state.clone()).merge(operational_routes().with_state(state))
 }
 
 /// The authenticated job/approval API. It never serves operational endpoints.
@@ -161,6 +166,17 @@ pub fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/jobs", post(create_job))
         .route("/jobs/{id}", get(get_job).delete(cancel_job))
+        .merge(approval_console_routes())
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .layer(middleware::from_fn(observe))
+        .with_state(state)
+}
+
+/// Approval read and decision routes. The console is served by `ops_router`
+/// and fetches them relative to its own origin, so both listeners must expose
+/// the same set; each route authenticates the approver independently.
+fn approval_console_routes() -> Router<AppState> {
+    Router::new()
         .route("/jobs/{id}/approvals", get(job_approvals))
         .route("/approvals", get(pending_approvals))
         .route("/approvals/export", get(export_approvals))
@@ -176,14 +192,23 @@ pub fn api_router(state: AppState) -> Router {
             "/approvals/{id}/items/{action_id}/decision",
             post(decide_item),
         )
-        .layer(DefaultBodyLimit::max(max_body_bytes))
-        .layer(middleware::from_fn(observe))
-        .with_state(state)
 }
 
 /// Probes, metrics, and the read/decision dashboard. Bind this listener to a
 /// private interface; it is not part of the job API's trust boundary.
 pub fn ops_router(state: AppState) -> Router {
+    let max_body_bytes = state.max_body_bytes;
+
+    operational_routes()
+        // The console loads and decides approvals from this origin. Without
+        // these routes its relative fetches 404 on the split-listener shape
+        // every deployment uses.
+        .merge(approval_console_routes())
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .with_state(state)
+}
+
+fn operational_routes() -> Router<AppState> {
     Router::new()
         .route("/dashboard", get(crate::dashboard::page))
         .route("/dashboard.js", get(crate::dashboard::script))
@@ -191,7 +216,6 @@ pub fn ops_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics_endpoint))
-        .with_state(state)
 }
 
 /// One span/log line and one bounded-label counter per request. Without this
@@ -302,7 +326,7 @@ async fn create_job(
         .policy
         .action_scopes_for(&body.job_type)
         .to_vec();
-    let idempotency = idempotency(&headers, &body)?;
+    let idempotency = idempotency(&headers, &body, customer_id.as_deref())?;
     let (parent_trace_id, parent_span_id, parent_trace_flags) = trace_context(&headers);
     let requires_approval = target.is_some() || state.policy.requires(&body.job_type);
     let new = NewJob {
@@ -456,15 +480,16 @@ async fn job_approvals(
     State(state): State<AppState>,
     Authenticated(claims): Authenticated,
     Path(id): Path<String>,
-    Query(query): Query<JobApprovalsQuery>,
+    query: Result<Query<JobApprovalsQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<crate::domain::ApprovalRecord>>, ApiError> {
     require_approver(&state, &claims)?;
+    let Query(query) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
     let id = parse_id(&id)?;
     let after = approval_cursor(query.after.as_deref(), query.after_id)?;
     Ok(Json(
         state
             .approvals
-            .for_job_page(&claims.tenant_id, id, after, query.limit)
+            .for_job_page(&claims.tenant_id, id, after, query.limit.clamp(1, 1_000))
             .await?,
     ))
 }
@@ -484,9 +509,10 @@ fn default_limit() -> u32 {
 async fn pending_approvals(
     State(state): State<AppState>,
     Authenticated(claims): Authenticated,
-    Query(query): Query<PendingQuery>,
+    query: Result<Query<PendingQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<crate::domain::ApprovalSummary>>, ApiError> {
     require_approver(&state, &claims)?;
+    let Query(query) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
     let after = approval_cursor(query.after.as_deref(), query.after_id)?;
     Ok(Json(
         state
@@ -518,9 +544,10 @@ fn default_export_limit() -> u32 {
 async fn export_approvals(
     State(state): State<AppState>,
     Authenticated(claims): Authenticated,
-    Query(query): Query<ExportQuery>,
+    query: Result<Query<ExportQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<crate::domain::ApprovalRecord>>, ApiError> {
     require_approver(&state, &claims)?;
+    let Query(query) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
     let after = query
         .after
         .as_deref()
@@ -1029,7 +1056,11 @@ fn trace_context(headers: &HeaderMap) -> (Option<String>, Option<String>, Option
     )
 }
 
-fn idempotency(headers: &HeaderMap, body: &CreateJob) -> Result<Option<Idempotency>, ApiError> {
+fn idempotency(
+    headers: &HeaderMap,
+    body: &CreateJob,
+    customer_id: Option<&str>,
+) -> Result<Option<Idempotency>, ApiError> {
     let Some(value) = headers.get("idempotency-key") else {
         return Ok(None);
     };
@@ -1045,19 +1076,23 @@ fn idempotency(headers: &HeaderMap, body: &CreateJob) -> Result<Option<Idempoten
 
     Ok(Some(Idempotency {
         key: key.to_owned(),
-        request_hash: request_hash(body)?,
+        request_hash: request_hash(body, customer_id)?,
     }))
 }
 
-fn request_hash(body: &CreateJob) -> Result<[u8; 32], ApiError> {
+fn request_hash(body: &CreateJob, customer_id: Option<&str>) -> Result<[u8; 32], ApiError> {
     use sha2::Digest as _;
 
+    // Hash the customer the request resolves to, not the raw body field. A
+    // token grant plus an omitted body field and an explicit echo of that same
+    // grant are the same admission, so a retry must not become a conflict.
+    //
     // `serde_json::Map` is a `BTreeMap` by default, so this is canonical for
     // the same request regardless of key insertion order.
     let material = serde_json::json!({
         "type": body.job_type,
         "input": body.input,
-        "customer_id": body.customer_id,
+        "customer_id": customer_id,
     });
     let bytes = serde_json::to_vec(&material)
         .map_err(|_| ApiError::internal("could not hash the request"))?;

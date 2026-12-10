@@ -160,6 +160,7 @@ fn state_with_policy(
         metrics: test_metrics(),
         heartbeat,
         worker_stale: Duration::from_secs(60),
+        ops: std::sync::Arc::new(crate::ops::SnapshotCache::default()),
     };
 
     (state, evidence)
@@ -570,6 +571,39 @@ async fn operational_endpoints_are_not_on_the_job_api_router() {
 }
 
 #[tokio::test]
+async fn the_console_listener_serves_the_approval_routes_it_calls() {
+    let (state, _) = state_with_sink();
+    let ops = ops_router(state);
+
+    // A missing route is 404; a present one rejects the request before any
+    // store call because these tests send no token.
+    for path in [
+        "/approvals?limit=1",
+        "/approvals/export?limit=1",
+        "/approvals/events",
+        "/approvals/reconciliation",
+        "/jobs/00000000-0000-0000-0000-000000000000/approvals",
+    ] {
+        let response = ops
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("ops response");
+
+        assert_ne!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{path} is missing from the listener that serves the console"
+        );
+    }
+}
+
+#[tokio::test]
 async fn approval_export_requires_an_approver_role() {
     let (app, _) = app_with_sink();
     let denied = app
@@ -626,6 +660,28 @@ async fn a_malformed_decision_body_uses_the_error_envelope() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), 16_384)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(body["code"], "bad_request");
+}
+
+#[tokio::test]
+async fn approval_query_errors_use_the_error_envelope() {
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .uri("/approvals?limit=abc")
+                .header("authorization", "Bearer approver")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
     let body = to_bytes(response.into_body(), 16_384)
         .await
         .expect("body");
@@ -1142,6 +1198,33 @@ async fn a_replayed_idempotency_key_returns_the_same_job() {
 
     assert_eq!(first_body["id"], replay_body["id"]);
     assert_eq!(evidence.event_types(), ["runtime.job.accepted"]);
+}
+
+#[tokio::test]
+async fn an_idempotency_replay_may_echo_the_resolved_customer() {
+    // The token grants customer-1 and the first request omits the body field.
+    // Echoing the same granted customer on the retry is the same admission.
+    let app = app();
+    let first = app
+        .clone()
+        .oneshot(post_with("delta", Some("k-customer"), IDEMPOTENT_BODY))
+        .await
+        .expect("first");
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let first_id = first.headers()["x-runtime-job-id"].clone();
+
+    let replay = app
+        .oneshot(post_with(
+            "delta",
+            Some("k-customer"),
+            r#"{"type":"report.generate","input":{},"customer_id":"customer-1"}"#,
+        ))
+        .await
+        .expect("replay");
+
+    assert_eq!(replay.status(), StatusCode::ACCEPTED);
+    assert_eq!(replay.headers()["x-runtime-job-created"], "false");
+    assert_eq!(replay.headers()["x-runtime-job-id"], first_id);
 }
 
 #[tokio::test]

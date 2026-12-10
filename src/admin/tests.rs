@@ -447,6 +447,20 @@ async fn a_route_round_trips_tenant_policy_deadline_and_cap() {
     assert_eq!(saved.tool_policy, policy);
     assert_eq!(saved.scopes, vec!["mcp:tools"]);
 
+    let audited: serde_json::Value = sqlx::query_scalar(
+        "SELECT detail FROM audit_events WHERE action = 'route.put' AND subject = $1
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&route)
+    .fetch_one(&pool)
+    .await
+    .expect("route audit");
+    assert_eq!(
+        audited["tool_policy_roles"]["support"],
+        serde_json::json!(["search"]),
+        "the audit row must reconstruct the role grants, not only the mode"
+    );
+
     service
         .delete_route(&actor, &route)
         .await
@@ -712,6 +726,62 @@ async fn deleting_a_tenant_with_routes_is_a_conflict() {
         .delete_tenant(&actor, &tenant)
         .await
         .ok();
+}
+
+#[tokio::test]
+async fn deleting_a_tenant_with_ledger_state_is_a_conflict() {
+    let Some(pool) = pg_pool().await else {
+        eprintln!("skipping: DATABASE_URL is not set");
+        return;
+    };
+
+    let store: Arc<dyn ApiKeyStore> = Arc::new(auth::store::InMemoryApiKeyStore::default());
+    let service = AdminService::new(
+        pool.clone(),
+        Arc::new(KeyVerifier::new(crate::config::SecretString::new("pepper"))),
+        crate::routing::test_routing(),
+        store,
+        std::time::Duration::from_secs(300),
+        false,
+    );
+
+    let actor = Actor::local("test");
+    let tenant = unique("ledger-guard-tenant");
+    service
+        .create_tenant(&actor, &tenant)
+        .await
+        .expect("tenant");
+
+    // An OAuth-only tenant has no client row for a foreign key to catch, but
+    // its run state must still block a delete that would let a recreated id
+    // inherit the old counters.
+    sqlx::query(
+        "INSERT INTO run_state (tenant_id, principal, run_id, last_hash)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&tenant)
+    .bind("oauth:subject")
+    .bind(unique("run"))
+    .bind(vec![0_u8; 32])
+    .execute(&pool)
+    .await
+    .expect("run state");
+
+    let error = service
+        .delete_tenant(&actor, &tenant)
+        .await
+        .expect_err("ledger state still references the tenant");
+    assert!(matches!(error, AdminError::Conflict { .. }), "{error:?}");
+
+    sqlx::query("DELETE FROM run_state WHERE tenant_id = $1")
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .expect("cleanup");
+    service
+        .delete_tenant(&actor, &tenant)
+        .await
+        .expect("delete once the state is gone");
 }
 
 #[tokio::test]
@@ -1816,4 +1886,65 @@ async fn route_pagination_survives_a_prefix_edit_between_pages() {
         .delete_upstream(&actor, &upstream)
         .await
         .ok();
+}
+
+#[tokio::test]
+async fn pruning_never_leaves_an_interior_hole_in_the_audit_chain() {
+    let Some(pool) = pg_pool().await else {
+        eprintln!("skipping: DATABASE_URL is not set");
+        return;
+    };
+
+    // Models a replica whose clock is ahead: the first and last rows are
+    // inside the retention window, the two in between are expired. A prune by
+    // `occurred_at` alone would delete the interior rows and leave the last
+    // row pointing at a missing predecessor, which `verify` reports as
+    // tampering.
+    let action = unique("audit-prune-skew");
+    let future = time::OffsetDateTime::now_utc() + time::Duration::days(1);
+    let expired = time::OffsetDateTime::now_utc() - time::Duration::days(40);
+    let mut transaction = pool.begin().await.expect("transaction");
+
+    for occurred_at in [future, expired, expired, future] {
+        super::audit::insert_row(
+            &mut transaction,
+            occurred_at,
+            "tester",
+            None,
+            &action,
+            "subject",
+            &serde_json::json!({}),
+            None,
+        )
+        .await
+        .expect("audit row");
+    }
+
+    transaction
+        .commit()
+        .await
+        .expect("commit");
+
+    super::audit_read::prune_audit(&pool, std::time::Duration::from_secs(30 * 86_400))
+        .await
+        .expect("prune");
+
+    let report = super::audit::verify(&pool)
+        .await
+        .expect("verify");
+    assert!(
+        report.broken.is_none(),
+        "prune left a hole that verify reported as tampering: {:?}",
+        report.broken
+    );
+
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action = $1")
+        .bind(&action)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(
+        remaining, 4,
+        "a non-prefix deletion removed rows inside the retention window"
+    );
 }

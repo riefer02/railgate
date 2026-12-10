@@ -120,6 +120,7 @@ impl RateLimiter {
             evict_idle(&mut shard.buckets, now);
 
             if shard.buckets.len() >= self.max_buckets_per_shard
+                && !shard.buckets.contains_key(key)
                 && let Some(oldest) = shard
                     .buckets
                     .iter()

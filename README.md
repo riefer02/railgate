@@ -674,7 +674,7 @@ defaults; `cargo run -- serve --check-config` prints resolved values with secret
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Bind address |
 | `LOG_LEVEL` | `info` | `tracing` filter |
 | `LOG_FORMAT` | `text` | `text` or `json`; `json` is recommended in production |
-| `DATABASE_URL` | — (required) | Postgres connection string; production should include `sslmode=require` or `verify-full` |
+| `DATABASE_URL` | — (required) | Postgres connection string; production must use `sslmode=verify-full` |
 | `AUTH_PEPPER` | dev value | Required in production; new keys are derived with it |
 | `AUTH_PREVIOUS_PEPPERS` | — | Old peppers that still verify existing keys; keep them until every key issued under them is reissued or revoked. At most 4 |
 | `AUTH_CACHE_TTL_SECS` | `30` | Credential cache lifetime (max 3600); `0` disables |
@@ -1028,6 +1028,7 @@ direction.
 | `just mcp-stub` | Runs a local MCP upstream on `127.0.0.1:18100` |
 | `just mcp-route` | Registers `/mcp` with a `search_tickets` allow-list |
 | `just db-up` / `just db-up-runtime` / `just db-down` / `just db-logs` | Local Postgres; `db-up-runtime` creates the runtime's separate database |
+| `just docker-prune` | Reclaims dangling images and the shared build cache left by throwaway stacks; named volumes, including local Postgres, are untouched |
 
 Every browser page is TypeScript in `web/src`, compiled to a checked-in IIFE: the system
 health dashboard and quality review in `src/admin/http/`, and the runtime approval console
@@ -1036,6 +1037,14 @@ server — is TypeScript too; Node 22.18+ strips the types at run time. The Rust
 embed the generated assets with `include_str!`; the Docker build needs no Node. Edit the
 TypeScript, run `just js-build`, and let `just js-check` verify the generated files, types,
 lint, formatting, and unit tests.
+
+The rollout, staging, replica, and bench proofs build their own containers. Run them through
+their `just` recipes: each uses a dedicated compose project (UUID-named where a run should be
+throwaway) and tears down with `down -v --rmi local`, so they remove their volumes *and*
+their images instead of leaving a fresh multi-gigabyte image set behind. Do not point a
+manual `docker compose down -v` at the default project while `just db-up` is running — that
+is the volume the local database lives in. `just docker-prune` is the safe housekeeping
+command: it removes dangling images and the shared build cache, never named volumes.
 
 Wire types are generated rather than repeated: the runtime console consumes the OpenAPI
 contract in `schemas/job-api.v1.yaml`, and the admin DTOs are exported from the Rust types

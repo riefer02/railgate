@@ -20,7 +20,8 @@
     pending: [],
     selected: null,
     detail: null,
-    pendingAction: null
+    pendingAction: null,
+    submitting: false
   };
   function show(message, kind) {
     const banner = byId("banner");
@@ -40,7 +41,9 @@
     const response = await fetch(path, {
       method: options.method,
       body: options.body === void 0 ? void 0 : JSON.stringify(options.body),
-      headers
+      headers,
+      // A stalled listener must not leave the console waiting forever.
+      signal: AbortSignal.timeout(1e4)
     });
     if (!response.ok) {
       let detail = `${response.status} ${response.statusText}`;
@@ -252,7 +255,7 @@
       const records = await api(
         `jobs/${encodeURIComponent(jobId)}/approvals`
       );
-      const record = records.find((candidate) => candidate.request.id === id) ?? records[0];
+      const record = records.find((candidate) => candidate.request.id === id);
       if (!record) throw new Error("approval not found");
       state.detail = record;
       renderDetail(record);
@@ -450,6 +453,8 @@
   }
   async function submitAction(record, kind, reason) {
     const id = record.request.id;
+    if (state.submitting) return;
+    state.submitting = true;
     try {
       if (kind === "revoke") {
         await api(`approvals/${encodeURIComponent(id)}/revoke`, {
@@ -474,10 +479,14 @@
       }
     } catch (error) {
       show(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      state.submitting = false;
     }
   }
   byId("save").addEventListener("click", () => {
-    state.token = byId("token").value.trim();
+    const input = byId("token");
+    state.token = input.value.trim();
+    input.value = "";
     void loadPending();
   });
   byId("refresh").addEventListener("click", () => {

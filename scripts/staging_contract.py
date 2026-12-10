@@ -233,4 +233,6 @@ if __name__ == "__main__":
         compose("logs", "--tail=30", "gateway", "runtime", "records", "keycloak", check=False)
         raise
     finally:
-        compose("down", "-v", check=False)
+        # --rmi local removes the throwaway images built for this UUID-named
+        # project; without it every run leaves a fresh set behind forever.
+        compose("down", "-v", "--rmi", "local", check=False)

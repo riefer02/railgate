@@ -254,8 +254,10 @@ def migration_job(service, deployment, org):
     container["env"] = [{"name": variable, "valueFrom": {
         "secretKeyRef": {"name": f"{service}-migrate", "key": variable},
     }}]
-    if service == "api-runtime":
-        container.pop("envFrom")
+    # Schema commands read only the database URL. Keeping the serving envFrom
+    # would hand the gateway migration Job AUTH_PEPPER, ADMIN_TOKENS, and the
+    # OAuth client secret it never uses.
+    container.pop("envFrom", None)
     for key in ("ports", "startupProbe", "livenessProbe", "readinessProbe", "lifecycle"):
         container.pop(key, None)
     return {

@@ -180,6 +180,12 @@ db-up-runtime:
 db-down:
     docker compose down
 
+# Reclaim disk from throwaway builds. Dangling images and build cache only:
+# named volumes (including the development database) are left untouched.
+docker-prune:
+    docker image prune -f
+    docker builder prune -f
+
 db-logs:
     docker compose logs -f db
 

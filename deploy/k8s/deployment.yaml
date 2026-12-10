@@ -19,8 +19,10 @@ spec:
       labels:
         app.kubernetes.io/name: api-gateway
     spec:
-      # Matches SHUTDOWN_DRAIN_SECS (25s) with room for the process to exit.
-      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      # preStop (5s) runs inside this budget, then SHUTDOWN_DRAIN_SECS (25s)
+      # drains HTTP and flushes audit. Leave margin before SIGKILL.
+      terminationGracePeriodSeconds: 40
       topologySpreadConstraints:
         - maxSkew: 1
           minDomains: 2
@@ -77,7 +79,7 @@ spec:
             # kube-proxy removes the endpoint on the same signal that starts
             # the drain, so a request can arrive between the two. Waiting first
             # lets routing settle; the 25s drain budget still fits inside the
-            # 30s grace period.
+            # 40s grace period.
             preStop:
               exec:
                 command: ["/usr/local/bin/api-gateway", "prestop", "--seconds", "5"]

@@ -639,6 +639,19 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// The one setting a schema migration needs. A migration Job should not have
+/// to mount `AUTH_PEPPER`, `ADMIN_TOKENS`, or an OAuth client secret just to
+/// open one connection; read the URL here so all environment access still
+/// lives in this module.
+pub(crate) fn migration_database_url() -> Result<SecretString, ConfigError> {
+    match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => Ok(SecretString::new(url.trim().to_owned())),
+        _ => Err(ConfigError {
+            problems: vec!["DATABASE_URL is required for migrations".to_owned()],
+        }),
+    }
+}
+
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_source(&ProcessEnv)
@@ -1074,6 +1087,11 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
     }
     if !(1..=64).contains(&limits.replicas) {
         problems.push("RATE_LIMIT_REPLICAS must be between 1 and 64".to_owned());
+    }
+    if config.auth.cache_ttl > Duration::from_secs(3_600) {
+        // The cache is the fallback window when a revocation notification is
+        // missed; an accidental day-long TTL would keep a revoked key alive.
+        problems.push("AUTH_CACHE_TTL_SECS must not exceed 3600 (0 disables the cache)".to_owned());
     }
     if config.mcp.tool_schema_ttl > Duration::from_secs(3_600) {
         problems.push("MCP_TOOL_SCHEMA_TTL_SECS must not exceed 3600 (0 disables)".to_owned());
@@ -1976,12 +1994,21 @@ fn parse_admin_scopes(
     scopes: Option<&str>,
     problems: &mut Vec<String>,
 ) -> Option<HashSet<String>> {
-    let Some(list) = scopes
-        .map(str::trim)
-        .filter(|list| !list.is_empty())
-    else {
+    // Only an absent third field means "full admin". An explicit empty one is
+    // a typo (`alice:token:`), and treating it as full admin would grant every
+    // scope the operator did not ask for.
+    let Some(scopes) = scopes else {
         return Some(HashSet::from(["*".to_owned()]));
     };
+
+    let list = scopes.trim();
+    if list.is_empty() {
+        problems.push(format!(
+            "ADMIN_TOKENS entry for `{name}` has an empty scope list; omit the \
+             third field to grant all scopes"
+        ));
+        return None;
+    }
 
     let mut granted = HashSet::new();
 
@@ -2507,6 +2534,19 @@ mod tests {
     }
 
     #[test]
+    fn auth_cache_ttl_is_bounded() {
+        let mut values = valid_development();
+        values.insert("AUTH_CACHE_TTL_SECS".to_owned(), "86400".to_owned());
+        let error = Config::from_source(&values).expect_err("oversized cache ttl");
+        assert!(
+            error
+                .to_string()
+                .contains("AUTH_CACHE_TTL_SECS"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn data_audit_batch_respects_the_bind_parameter_ceiling() {
         let mut values = valid_development();
         values.insert("DATA_AUDIT_QUEUE_CAPACITY".to_owned(), "100000".to_owned());
@@ -2687,6 +2727,24 @@ mod tests {
                 .scopes
                 .contains("*"),
             "no scopes means full admin"
+        );
+    }
+
+    #[test]
+    fn rejects_an_explicitly_empty_admin_scope_list() {
+        let mut values = valid_development();
+        values.insert(
+            "ADMIN_TOKENS".to_owned(),
+            "alice:alice-token-0123456:".to_owned(),
+        );
+
+        let error = Config::from_source(&values).expect_err("empty scope list");
+
+        assert!(
+            error
+                .to_string()
+                .contains("empty scope list"),
+            "{error}"
         );
     }
 

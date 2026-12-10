@@ -49,6 +49,7 @@ async function request<T>(
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
     redirect: "error",
+    signal: AbortSignal.timeout(10_000),
   });
 
   let result: unknown;

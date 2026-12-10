@@ -10,6 +10,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# The harness tears down with `down -v`. A dedicated project keeps that from
+# stopping the developer's `just db-up` stack or deleting its database volume.
+export COMPOSE_PROJECT_NAME=railgate-replicas
+
 # Distinct host ports by default so the harness coexists with anything already
 # listening on 8080/9090.
 export GATEWAY_PORT="${GATEWAY_PORT:-18080}"

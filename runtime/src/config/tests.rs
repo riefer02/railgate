@@ -412,6 +412,20 @@ fn production_requires_database_identity_and_a_connector() {
 }
 
 #[test]
+fn production_rejects_a_placeholder_database_url() {
+    let mut pairs = production();
+    pairs.retain(|(name, _)| *name != "RUNTIME_DATABASE_URL");
+    pairs.push((
+        "RUNTIME_DATABASE_URL",
+        "postgres://api_runtime:CHANGE_ME@postgres.data:5432/api_runtime?sslmode=verify-full",
+    ));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Invalid("RUNTIME_DATABASE_URL")
+    );
+}
+
+#[test]
 fn the_note_tool_requires_https_outside_development_and_exact_approval_scope() {
     let mut pairs = production();
     pairs.retain(|(name, _)| *name != "RUNTIME_CONNECTOR_BASE_URL");

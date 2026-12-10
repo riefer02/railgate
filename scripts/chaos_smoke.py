@@ -658,6 +658,14 @@ def full_smoke() -> int:
             assert status == 404, (path, status, body[:200])
         status, body = http_raw(f"{RUNTIME_OPS}/dashboard", None)
         assert status == 200 and "Runtime operations" in body, (status, body[:200])
+        # The console fetches this from its own origin (the ops listener). It
+        # is a separate router from the job API, so a missing mount shows up
+        # here and not in the page title. The ops listener validates the
+        # runtime audience, not the gateway token used above.
+        status, value = http(
+            "GET", f"{RUNTIME_OPS}/approvals?limit=1", token=token("user-1", "runtime")
+        )
+        assert status == 200 and isinstance(value, list), (status, value)
         status, value = http(
             "GET", f"{GATEWAY}/agent/approvals?limit=1", token=gateway_token
         )

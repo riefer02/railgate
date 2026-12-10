@@ -78,7 +78,7 @@ read the completion feed using a separate read-only credential for accounting.
 | `RUNTIME_APPROVER_ROLE` | `approver` | Role required to list or decide approvals |
 | `RUNTIME_REQUIRED_SCOPES` | empty | Scopes every admission token must carry |
 | `RUNTIME_MODEL_ID`, `RUNTIME_PROMPT_REVISION`, `RUNTIME_TOOL_POLICY_VERSION` | unset | Optional execution identifiers. Set all three together on every upgraded replica. Tagged jobs dispatch under the same tuple. |
-| `RUNTIME_APPROVAL_RETENTION_DAYS` | `90` | Approvals outlive the job by this long; `0` keeps jobs with approvals forever |
+| `RUNTIME_APPROVAL_RETENTION_DAYS` | `90` | Keep approvals at least this long after their last activity; must be at least `RUNTIME_JOB_RETENTION_DAYS`, and `0` keeps jobs with approvals forever |
 | `RUNTIME_CONNECTOR_BASE_URL` | unset | Reference connector origin; unset means `UnconfiguredConnector` |
 | `RUNTIME_CONNECTOR_COLLECTION_PATH` | `/records` | Allow-listed collection path appended to the origin |
 | `RUNTIME_CONNECTOR_TOKEN` | unset | Dedicated read-only bearer token; never an admin token. Production requires the explicit override below |
@@ -177,7 +177,9 @@ same JSON endpoints; `/dashboard.js` is its compiled TypeScript asset. It opens 
 live queue-and-workers panel built from `/ops/summary`. The page keeps a
 strict `script-src 'self'` policy instead of inline script. It prompts for a bearer token
 and keeps it only in page memory; it is a read model plus the decision/revoke actions, not
-a second source of truth. With
+a second source of truth. The token must be issued for the runtime audience
+(`RUNTIME_AUDIENCE`), the same audience the job API validates, not the gateway's
+audience. With
 `RUNTIME_OPS_BIND` set, `just runtime-route` proxies only the job API under `/agent`;
 the dashboard stays on the private operations port and never crosses the gateway.
 

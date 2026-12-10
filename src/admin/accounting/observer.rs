@@ -54,13 +54,14 @@ impl AdminService {
     }
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct Completion {
     id: String,
     tenant_id: String,
     subject: Option<String>,
-    completed_at: OffsetDateTime,
     is_extraction: bool,
+    /// `xid8` as text: the feed is ordered by commit order, not wall clock.
+    writer_xid: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -102,6 +103,10 @@ pub(super) async fn lock_runtime_artifact(
 /// Completions registered per transaction. Small enough that a slow job does
 /// not hold locks for a 200-row page, large enough to amortise the commit.
 const REGISTER_BATCH: usize = 20;
+
+/// Failed registrations are retried from memory next poll. Bounded so a
+/// permanently broken row cannot grow the task without limit.
+const MAX_REGISTRATION_RETRIES: usize = 1_000;
 
 async fn register(pool: &PgPool, job: &Completion) -> Result<(), AdminError> {
     let mut tx = pool
@@ -214,18 +219,23 @@ async fn register_in(
 async fn completion_page(
     runtime: &PgPool,
     started_at: OffsetDateTime,
-    after: Option<(OffsetDateTime, String)>,
+    after: Option<(String, String)>,
 ) -> Result<Vec<Completion>, sqlx::Error> {
-    let (at, id) = after.unzip();
+    let (xid, id) = after.unzip();
     sqlx::query_as(
-        "SELECT j.id::text, j.tenant_id, j.subject, j.completed_at, j.is_extraction
+        "SELECT j.id::text, j.tenant_id, j.subject, j.is_extraction,
+                j.writer_xid::text AS writer_xid
          FROM output_completion_feed j
-         WHERE j.completed_at >= $1 AND
-               ($2::timestamptz IS NULL OR (j.completed_at, j.id) > ($2, $3::text::uuid))
-         ORDER BY j.completed_at, j.id LIMIT $4",
+         WHERE j.completed_at >= $1
+           AND ($2::text IS NULL
+                OR (j.writer_xid, j.id) > ($2::text::xid8, $3::text::uuid))
+           -- Only commit-ordered rows: every transaction with a lower id has
+           -- finished, so a slow writer cannot commit behind the cursor.
+           AND j.writer_xid < pg_snapshot_xmin(pg_current_snapshot())
+         ORDER BY j.writer_xid, j.id LIMIT $4",
     )
     .bind(started_at)
-    .bind(at)
+    .bind(xid)
     .bind(id)
     .bind(PAGE_SIZE)
     .fetch_all(runtime)
@@ -252,9 +262,42 @@ pub(crate) fn spawn(
             tokio::time::sleep(Duration::from_secs(15)).await;
         };
         let mut cursor = None;
+        // A completion whose registration failed. Retried from memory each
+        // poll; the cursor still advances so one bad row cannot block billing
+        // for every later completion.
+        let mut retry: Vec<Completion> = Vec::new();
+
         loop {
+            if !retry.is_empty() {
+                let mut still = Vec::with_capacity(retry.len());
+
+                for job in retry.drain(..) {
+                    if let Err(error) = register(&gateway, &job).await {
+                        tracing::warn!(
+                            %error,
+                            job_id = %job.id,
+                            "runtime artifact registration still failing"
+                        );
+                        if still.len() < MAX_REGISTRATION_RETRIES {
+                            still.push(job);
+                        } else {
+                            tracing::error!(
+                                job_id = %job.id,
+                                "dropping a completion after repeated registration failures"
+                            );
+                        }
+                    }
+                }
+
+                retry = still;
+            }
+
             match completion_page(&runtime, started_at, cursor.clone()).await {
                 Ok(jobs) => {
+                    cursor = jobs
+                        .last()
+                        .map(|job| (job.writer_xid.clone(), job.id.clone()));
+
                     for chunk in jobs.chunks(REGISTER_BATCH) {
                         if let Err(error) = register_batch(&gateway, chunk).await {
                             // One bad completion must not discard the rest of
@@ -272,20 +315,18 @@ pub(crate) fn spawn(
                                         job_id = %job.id,
                                         "runtime artifact registration failed"
                                     );
+                                    if retry.len() < MAX_REGISTRATION_RETRIES {
+                                        retry.push(job.clone());
+                                    }
                                 }
                             }
                         }
                     }
-                    cursor = jobs
-                        .last()
-                        .map(|job| (job.completed_at, job.id.clone()));
+
                     if jobs.len() == PAGE_SIZE as usize {
                         tokio::task::yield_now().await;
                         continue;
                     }
-                    // Rescan from the beginning. A transaction that commits
-                    // late can have a timestamp behind the previous cursor.
-                    cursor = None;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "could not read the runtime completion feed")

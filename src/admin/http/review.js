@@ -51,7 +51,8 @@
       headers,
       body: body ? JSON.stringify(body) : void 0,
       cache: "no-store",
-      redirect: "error"
+      redirect: "error",
+      signal: AbortSignal.timeout(1e4)
     });
     let result;
     try {

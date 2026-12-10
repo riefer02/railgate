@@ -501,6 +501,15 @@ fn database_url(
 ) -> Result<DatabaseUrl, ConfigError> {
     // Keep the migration command and server tied to the runtime database name.
     let raw = required(get, "RUNTIME_DATABASE_URL")?;
+    if environment.is_production()
+        && raw
+            .to_ascii_lowercase()
+            .contains("change_me")
+    {
+        // The shipped Secret is a shape, not a value. Fail closed rather than
+        // connect with a password every reader of the manifest already knows.
+        return Err(ConfigError::Invalid("RUNTIME_DATABASE_URL"));
+    }
     if !(raw.starts_with("postgres://") || raw.starts_with("postgresql://")) {
         return Err(ConfigError::Invalid("RUNTIME_DATABASE_URL"));
     }
