@@ -729,6 +729,62 @@ async fn deleting_a_tenant_with_routes_is_a_conflict() {
 }
 
 #[tokio::test]
+async fn deleting_a_tenant_with_ledger_state_is_a_conflict() {
+    let Some(pool) = pg_pool().await else {
+        eprintln!("skipping: DATABASE_URL is not set");
+        return;
+    };
+
+    let store: Arc<dyn ApiKeyStore> = Arc::new(auth::store::InMemoryApiKeyStore::default());
+    let service = AdminService::new(
+        pool.clone(),
+        Arc::new(KeyVerifier::new(crate::config::SecretString::new("pepper"))),
+        crate::routing::test_routing(),
+        store,
+        std::time::Duration::from_secs(300),
+        false,
+    );
+
+    let actor = Actor::local("test");
+    let tenant = unique("ledger-guard-tenant");
+    service
+        .create_tenant(&actor, &tenant)
+        .await
+        .expect("tenant");
+
+    // An OAuth-only tenant has no client row for a foreign key to catch, but
+    // its run state must still block a delete that would let a recreated id
+    // inherit the old counters.
+    sqlx::query(
+        "INSERT INTO run_state (tenant_id, principal, run_id, last_hash)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(&tenant)
+    .bind("oauth:subject")
+    .bind(unique("run"))
+    .bind(vec![0_u8; 32])
+    .execute(&pool)
+    .await
+    .expect("run state");
+
+    let error = service
+        .delete_tenant(&actor, &tenant)
+        .await
+        .expect_err("ledger state still references the tenant");
+    assert!(matches!(error, AdminError::Conflict { .. }), "{error:?}");
+
+    sqlx::query("DELETE FROM run_state WHERE tenant_id = $1")
+        .bind(&tenant)
+        .execute(&pool)
+        .await
+        .expect("cleanup");
+    service
+        .delete_tenant(&actor, &tenant)
+        .await
+        .expect("delete once the state is gone");
+}
+
+#[tokio::test]
 async fn an_upstream_base_url_must_not_carry_a_query_or_fragment() {
     // Validation runs before the first query, so a lazy pool is enough.
     let store: Arc<dyn ApiKeyStore> = Arc::new(auth::store::InMemoryApiKeyStore::default());
