@@ -38,7 +38,8 @@ Configure the following for your cluster before applying the manifests:
   job must send `Authorization: Bearer <token>` (for example `bearer_token_file`)
   to `api-gateway-metrics:8080` and to the runtime operations listener on 8082.
   Without it the first scrape is a 401 and the sample `GatewayDown` alert fires.
-- **Limits.** `RATE_LIMIT_REPLICAS` matches the gateway HPA maximum. Set the
+- **Limits.** `RATE_LIMIT_REPLICAS` covers the gateway HPA maximum plus the
+  rolling-update surge (`maxReplicas` + `maxSurge`). Set the
   same runtime admission and running limits on every replica. Allow up to 12
   Postgres connections per gateway replica and 10 per runtime replica at the
   sample settings, plus surge replicas, migrations, and operator sessions.
