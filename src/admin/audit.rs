@@ -485,6 +485,19 @@ pub(crate) async fn verify(pool: &PgPool) -> Result<ChainReport, AdminError> {
     // whole table at once.
     const PAGE: i64 = 512;
 
+    // One snapshot for the whole walk. Retention deletes a strict prefix
+    // under the chain lock; a page boundary that landed inside a concurrent
+    // prune would see the next row's `prev_hash` pointing at a row this walk
+    // already verified, and report tampering that never happened.
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(AdminError::Store)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await
+        .map_err(AdminError::Store)?;
+
     let mut walk = Walk::new();
     let mut cursor = 0i64;
 
@@ -499,7 +512,7 @@ pub(crate) async fn verify(pool: &PgPool) -> Result<ChainReport, AdminError> {
         )
         .bind(cursor)
         .bind(PAGE)
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(AdminError::Store)?;
 
@@ -535,6 +548,11 @@ pub(crate) async fn verify(pool: &PgPool) -> Result<ChainReport, AdminError> {
 
         cursor = rows.last().map_or(cursor, |row| row.id);
     }
+
+    transaction
+        .commit()
+        .await
+        .map_err(AdminError::Store)?;
 
     Ok(walk.report)
 }

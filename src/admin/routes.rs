@@ -445,6 +445,9 @@ impl AdminService {
             "request_timeout_ms": timeout,
             "max_response_bytes": cap,
             "tool_policy_mode": spec.tool_policy.as_ref().map(|policy| policy.mode),
+            // The role grants decide which caller roles may invoke which
+            // tools; mode alone cannot reconstruct the change.
+            "tool_policy_roles": spec.tool_policy.as_ref().map(|policy| &policy.roles),
             "partial": !(tenant_provided
                 && scopes_provided
                 && spec.tool_policy.is_some()

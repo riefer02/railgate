@@ -81,9 +81,15 @@ impl AdminService {
         .execute(&mut *tx)
         .await
         .map_err(AdminError::Store)?;
-        audit::insert(&mut tx, actor, "retention.set", tenant, &json!({}))
-            .await
-            .map_err(AdminError::Store)?;
+        audit::insert(
+            &mut tx,
+            actor,
+            "retention.set",
+            tenant,
+            &json!({"days": days}),
+        )
+        .await
+        .map_err(AdminError::Store)?;
         tx.commit()
             .await
             .map_err(AdminError::Store)?;

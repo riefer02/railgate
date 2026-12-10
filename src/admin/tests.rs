@@ -447,6 +447,20 @@ async fn a_route_round_trips_tenant_policy_deadline_and_cap() {
     assert_eq!(saved.tool_policy, policy);
     assert_eq!(saved.scopes, vec!["mcp:tools"]);
 
+    let audited: serde_json::Value = sqlx::query_scalar(
+        "SELECT detail FROM audit_events WHERE action = 'route.put' AND subject = $1
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&route)
+    .fetch_one(&pool)
+    .await
+    .expect("route audit");
+    assert_eq!(
+        audited["tool_policy_roles"]["support"],
+        serde_json::json!(["search"]),
+        "the audit row must reconstruct the role grants, not only the mode"
+    );
+
     service
         .delete_route(&actor, &route)
         .await
@@ -1816,4 +1830,65 @@ async fn route_pagination_survives_a_prefix_edit_between_pages() {
         .delete_upstream(&actor, &upstream)
         .await
         .ok();
+}
+
+#[tokio::test]
+async fn pruning_never_leaves_an_interior_hole_in_the_audit_chain() {
+    let Some(pool) = pg_pool().await else {
+        eprintln!("skipping: DATABASE_URL is not set");
+        return;
+    };
+
+    // Models a replica whose clock is ahead: the first and last rows are
+    // inside the retention window, the two in between are expired. A prune by
+    // `occurred_at` alone would delete the interior rows and leave the last
+    // row pointing at a missing predecessor, which `verify` reports as
+    // tampering.
+    let action = unique("audit-prune-skew");
+    let future = time::OffsetDateTime::now_utc() + time::Duration::days(1);
+    let expired = time::OffsetDateTime::now_utc() - time::Duration::days(40);
+    let mut transaction = pool.begin().await.expect("transaction");
+
+    for occurred_at in [future, expired, expired, future] {
+        super::audit::insert_row(
+            &mut transaction,
+            occurred_at,
+            "tester",
+            None,
+            &action,
+            "subject",
+            &serde_json::json!({}),
+            None,
+        )
+        .await
+        .expect("audit row");
+    }
+
+    transaction
+        .commit()
+        .await
+        .expect("commit");
+
+    super::audit_read::prune_audit(&pool, std::time::Duration::from_secs(30 * 86_400))
+        .await
+        .expect("prune");
+
+    let report = super::audit::verify(&pool)
+        .await
+        .expect("verify");
+    assert!(
+        report.broken.is_none(),
+        "prune left a hole that verify reported as tampering: {:?}",
+        report.broken
+    );
+
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action = $1")
+        .bind(&action)
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(
+        remaining, 4,
+        "a non-prefix deletion removed rows inside the retention window"
+    );
 }

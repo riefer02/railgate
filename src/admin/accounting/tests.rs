@@ -583,6 +583,18 @@ async fn expired_runs_require_a_manifest_for_the_current_head() {
         .set_ledger_retention(&actor, &key.tenant, 60)
         .await
         .unwrap();
+    let audited: serde_json::Value = sqlx::query_scalar(
+        "SELECT detail FROM audit_events WHERE action = 'retention.set' AND subject = $1
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&key.tenant)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audited["days"], 60,
+        "the audit row must record the new retention window"
+    );
     manifest
         .prune(&pool, &key.tenant, Duration::ZERO)
         .await;
@@ -810,4 +822,39 @@ async fn closing_waits_for_inflight_artifact_registrations() {
     );
     writer.commit().await.unwrap();
     assert_eq!(close.await.unwrap()["units"], "2");
+}
+
+#[tokio::test]
+async fn a_price_change_is_auditable_with_its_amount_and_currency() {
+    let Some((pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+
+    service
+        .run_accounting(
+            &actor,
+            AccountingRequest::Price {
+                tenant: key.tenant.clone(),
+                unit: UnitKind::Call,
+                effective_day: "2030-01-01".to_owned(),
+                currency: "USD".to_owned(),
+                price_micros: 12_500,
+            },
+            std::time::Duration::from_secs(30 * 86_400),
+            90,
+        )
+        .await
+        .expect("price");
+
+    let audited: serde_json::Value = sqlx::query_scalar(
+        "SELECT detail FROM audit_events WHERE action = 'pricing.add' AND subject = $1
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&key.tenant)
+    .fetch_one(&pool)
+    .await
+    .expect("pricing audit");
+
+    assert_eq!(audited["currency"], "USD");
+    assert_eq!(audited["price_micros"], 12_500);
 }

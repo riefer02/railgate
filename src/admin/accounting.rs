@@ -275,6 +275,7 @@ impl AdminService {
                     &tenant,
                     &json!({
                         "unit_kind": unit.as_str(), "effective_day": effective_day,
+                        "currency": currency, "price_micros": price_micros,
                     }),
                 )
                 .await
