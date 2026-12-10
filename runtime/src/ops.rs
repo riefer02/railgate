@@ -85,8 +85,15 @@ pub(crate) async fn collect(state: &AppState) -> Result<OpsSnapshot, &'static st
 }
 
 pub(crate) async fn summary(State(state): State<AppState>) -> Response {
+    if let Some(snapshot) = state.ops.get() {
+        return Json(snapshot).into_response();
+    }
+
     match collect(&state).await {
-        Ok(snapshot) => Json(snapshot).into_response(),
+        Ok(snapshot) => {
+            state.ops.set(&snapshot);
+            Json(snapshot).into_response()
+        }
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
@@ -126,6 +133,29 @@ pub(crate) fn set_gauges(snapshot: &OpsSnapshot) {
     set_gauge(metric_names::RETRYABLE_JOBS, counts.retrying as f64);
 }
 
+/// The latest sampled snapshot. `/ops/summary` is unauthenticated and can be
+/// scraped by anything on the operations network; serving the sampler's value
+/// keeps a scrape from running the cross-table aggregates again.
+#[derive(Default)]
+pub struct SnapshotCache {
+    latest: std::sync::RwLock<Option<OpsSnapshot>>,
+}
+
+impl SnapshotCache {
+    pub(crate) fn get(&self) -> Option<OpsSnapshot> {
+        self.latest
+            .read()
+            .ok()
+            .and_then(|snapshot| snapshot.clone())
+    }
+
+    fn set(&self, snapshot: &OpsSnapshot) {
+        if let Ok(mut latest) = self.latest.write() {
+            *latest = Some(snapshot.clone());
+        }
+    }
+}
+
 pub async fn run_sampler(state: AppState, mut shutdown: watch::Receiver<bool>) {
     let mut interval = tokio::time::interval(Duration::from_secs(10));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -136,6 +166,7 @@ pub async fn run_sampler(state: AppState, mut shutdown: watch::Receiver<bool>) {
             _ = interval.tick() => {
                 if let Ok(snapshot) = collect(&state).await {
                     set_gauges(&snapshot);
+                    state.ops.set(&snapshot);
                 }
             }
         }
@@ -283,6 +314,7 @@ mod tests {
             metrics,
             heartbeat: Heartbeat::new(),
             worker_stale: Duration::from_secs(60),
+            ops: std::sync::Arc::new(SnapshotCache::default()),
         }
     }
 

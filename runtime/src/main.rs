@@ -265,6 +265,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         metrics,
         heartbeat,
         worker_stale: config.worker_stale,
+        ops: Arc::new(ops::SnapshotCache::default()),
     };
     let ops_sampler = tokio::spawn(ops::run_sampler(state.clone(), ops_shutdown));
 

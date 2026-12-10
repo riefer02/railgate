@@ -160,6 +160,7 @@ fn state_with_policy(
         metrics: test_metrics(),
         heartbeat,
         worker_stale: Duration::from_secs(60),
+        ops: std::sync::Arc::new(crate::ops::SnapshotCache::default()),
     };
 
     (state, evidence)
@@ -659,6 +660,28 @@ async fn a_malformed_decision_body_uses_the_error_envelope() {
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), 16_384)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(body["code"], "bad_request");
+}
+
+#[tokio::test]
+async fn approval_query_errors_use_the_error_envelope() {
+    let response = app()
+        .oneshot(
+            Request::builder()
+                .uri("/approvals?limit=abc")
+                .header("authorization", "Bearer approver")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
     let body = to_bytes(response.into_body(), 16_384)
         .await
         .expect("body");

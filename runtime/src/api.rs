@@ -59,6 +59,9 @@ pub struct AppState {
     pub metrics: PrometheusHandle,
     pub heartbeat: Heartbeat,
     pub worker_stale: Duration,
+    /// Last sampled operations snapshot; `/ops/summary` serves it instead of
+    /// repeating the aggregates on every scrape.
+    pub ops: Arc<crate::ops::SnapshotCache>,
 }
 
 /// The admission policy. Approval gates; it never grants a scope the caller did
@@ -477,15 +480,16 @@ async fn job_approvals(
     State(state): State<AppState>,
     Authenticated(claims): Authenticated,
     Path(id): Path<String>,
-    Query(query): Query<JobApprovalsQuery>,
+    query: Result<Query<JobApprovalsQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<crate::domain::ApprovalRecord>>, ApiError> {
     require_approver(&state, &claims)?;
+    let Query(query) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
     let id = parse_id(&id)?;
     let after = approval_cursor(query.after.as_deref(), query.after_id)?;
     Ok(Json(
         state
             .approvals
-            .for_job_page(&claims.tenant_id, id, after, query.limit)
+            .for_job_page(&claims.tenant_id, id, after, query.limit.clamp(1, 1_000))
             .await?,
     ))
 }
@@ -505,9 +509,10 @@ fn default_limit() -> u32 {
 async fn pending_approvals(
     State(state): State<AppState>,
     Authenticated(claims): Authenticated,
-    Query(query): Query<PendingQuery>,
+    query: Result<Query<PendingQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<crate::domain::ApprovalSummary>>, ApiError> {
     require_approver(&state, &claims)?;
+    let Query(query) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
     let after = approval_cursor(query.after.as_deref(), query.after_id)?;
     Ok(Json(
         state
@@ -539,9 +544,10 @@ fn default_export_limit() -> u32 {
 async fn export_approvals(
     State(state): State<AppState>,
     Authenticated(claims): Authenticated,
-    Query(query): Query<ExportQuery>,
+    query: Result<Query<ExportQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<crate::domain::ApprovalRecord>>, ApiError> {
     require_approver(&state, &claims)?;
+    let Query(query) = query.map_err(|error| ApiError::bad_request(error.body_text()))?;
     let after = query
         .after
         .as_deref()
