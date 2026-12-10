@@ -108,6 +108,29 @@ versions follow [Semantic Versioning](https://semver.org).
 - The reference connector completes empty and single-page list and search results.
 - Replayed job submissions emit admission evidence and counters only on the
   original creation. Retention preserves unresolved approval consumptions.
+- The runtime approval console works on the split operations listener: the
+  approval routes it fetches are mounted there too, and the runtime README
+  states that the console token must carry the runtime audience.
+- The runtime completion feed is ordered by commit (`writer_xid`) instead of
+  wall-clock time, so a slow succeeded-transition cannot be skipped. The
+  gateway observer keeps a bounded retry set instead of rescanning the whole
+  feed, and a day whose jobs were already pruned fails the quality scorer
+  instead of recording every output as malformed.
+- Audit verification walks one snapshot, and retention deletes a strict id
+  prefix, so normal pruning can no longer produce a false chain-break alarm.
+  Control-plane audit rows now record tool-policy role grants, retention days,
+  and price/currency. A tenant with ledger or spend state cannot be deleted.
+- The production runtime sample can boot once one job backend is configured;
+  its placeholder database URL fails closed. Schema migration Jobs no longer
+  mount serving secrets. Pods disable service-account token automounting, and
+  the gateway grace period covers preStop plus the drain.
+- Repeated `X-Forwarded-For` fields are walked as one chain, an empty
+  `ADMIN_TOKENS` scope list is rejected instead of granting every scope, and
+  double-encoded traversal escapes are rejected.
+- CI requires the frontend and browser suites before publishing and no longer
+  cancels an in-flight release. Throwaway proof stacks remove their images,
+  the replica demo uses its own compose project, and `just docker-prune`
+  reclaims dangling images and build cache.
 
 ## [0.2.1] - 2026-12-02
 
