@@ -18,6 +18,7 @@ interface State {
   selected: string | null;
   detail: ApprovalRecord | null;
   pendingAction: PendingAction | null;
+  submitting: boolean;
 }
 
 const state: State = {
@@ -26,6 +27,7 @@ const state: State = {
   selected: null,
   detail: null,
   pendingAction: null,
+  submitting: false,
 };
 
 function show(message: string, kind: "ok" | "error" | null): void {
@@ -55,6 +57,8 @@ async function api<T>(
     method: options.method,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
     headers,
+    // A stalled listener must not leave the console waiting forever.
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!response.ok) {
@@ -306,8 +310,7 @@ async function loadDetail(id: string): Promise<void> {
     const records = await api<ApprovalRecord[]>(
       `jobs/${encodeURIComponent(jobId)}/approvals`,
     );
-    const record =
-      records.find((candidate) => candidate.request.id === id) ?? records[0];
+    const record = records.find((candidate) => candidate.request.id === id);
     if (!record) throw new Error("approval not found");
     state.detail = record;
     renderDetail(record);
@@ -571,6 +574,11 @@ async function submitAction(
 ): Promise<void> {
   const id = record.request.id;
 
+  // A double click or Enter must not send the same decision twice while the
+  // first request is still in flight.
+  if (state.submitting) return;
+  state.submitting = true;
+
   try {
     if (kind === "revoke") {
       await api(`approvals/${encodeURIComponent(id)}/revoke`, {
@@ -598,11 +606,15 @@ async function submitAction(
     }
   } catch (error) {
     show(error instanceof Error ? error.message : String(error), "error");
+  } finally {
+    state.submitting = false;
   }
 }
 
 byId<HTMLButtonElement>("save").addEventListener("click", () => {
-  state.token = byId<HTMLInputElement>("token").value.trim();
+  const input = byId<HTMLInputElement>("token");
+  state.token = input.value.trim();
+  input.value = "";
   void loadPending();
 });
 

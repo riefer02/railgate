@@ -116,6 +116,9 @@ async function api(path: string): Promise<Snapshot> {
     },
     cache: "no-store",
     redirect: "error",
+    // A blackholed admin listener must surface as a failed refresh, not as a
+    // console that stays disabled forever.
+    signal: AbortSignal.timeout(10_000),
   });
 
   let body: unknown;
