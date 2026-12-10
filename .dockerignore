@@ -3,6 +3,8 @@ runtime/target
 web/node_modules
 web/playwright-report
 web/test-results
+.local
+mutants.out*
 .git
 .gitignore
 .env

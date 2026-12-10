@@ -34,6 +34,10 @@ Configure the following for your cluster before applying the manifests:
 - **Operations listener.** Probes and `api-runtime-metrics` use port 8082
   (`RUNTIME_OPS_BIND`); keep it private to monitoring and operators. Only the job API on
   8081 is exposed through the gateway.
+- **Metrics scrape.** `METRICS_TOKEN` is required in production, so the Prometheus
+  job must send `Authorization: Bearer <token>` (for example `bearer_token_file`)
+  to `api-gateway-metrics:8080` and to the runtime operations listener on 8082.
+  Without it the first scrape is a 401 and the sample `GatewayDown` alert fires.
 - **Limits.** `RATE_LIMIT_REPLICAS` matches the gateway HPA maximum. Set the
   same runtime admission and running limits on every replica. Allow up to 12
   Postgres connections per gateway replica and 10 per runtime replica at the

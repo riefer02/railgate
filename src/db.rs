@@ -32,6 +32,16 @@ pub async fn connect(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
         .await
 }
 
+/// A one-connection pool for schema commands. Migrations need no serving
+/// configuration, so the Job that runs them can mount only the database URL.
+pub async fn connect_for_migrations(url: &SecretString) -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect(url.expose())
+        .await
+}
+
 pub fn maintenance_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
     Ok(pool_options(config)
         .max_connections(2)

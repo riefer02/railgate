@@ -674,7 +674,7 @@ defaults; `cargo run -- serve --check-config` prints resolved values with secret
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Bind address |
 | `LOG_LEVEL` | `info` | `tracing` filter |
 | `LOG_FORMAT` | `text` | `text` or `json`; `json` is recommended in production |
-| `DATABASE_URL` | — (required) | Postgres connection string; production should include `sslmode=require` or `verify-full` |
+| `DATABASE_URL` | — (required) | Postgres connection string; production must use `sslmode=verify-full` |
 | `AUTH_PEPPER` | dev value | Required in production; new keys are derived with it |
 | `AUTH_PREVIOUS_PEPPERS` | — | Old peppers that still verify existing keys; keep them until every key issued under them is reissued or revoked. At most 4 |
 | `AUTH_CACHE_TTL_SECS` | `30` | Credential cache lifetime (max 3600); `0` disables |

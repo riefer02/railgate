@@ -729,6 +729,17 @@ pub(crate) enum RouteCommand {
 }
 
 pub(crate) async fn run(args: AdminArgs) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Migrations are the one schema command that needs nothing but the
+    // database URL. Parse them before the serving config so their Job does not
+    // have to mount the credential-store and OAuth secrets.
+    if matches!(args.command, AdminCommand::Migrate) {
+        let url = crate::config::migration_database_url()?;
+        let pool = db::connect_for_migrations(&url).await?;
+        db::migrate(&pool).await?;
+        println!("migrations applied");
+        return Ok(());
+    }
+
     let config = Config::from_env()?;
     let telemetry = observability::init(&config.telemetry, config.environment.as_str())?;
     let outcome = dispatch(&config, args.command).await;
@@ -764,12 +775,6 @@ async fn dispatch(
     command: AdminCommand,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let pool = db::connect(&config.database).await?;
-
-    if matches!(command, AdminCommand::Migrate) {
-        db::migrate(&pool).await?;
-        println!("migrations applied");
-        return Ok(());
-    }
 
     let verifier = Arc::new(KeyVerifier::with_previous(
         config.auth.pepper.clone(),

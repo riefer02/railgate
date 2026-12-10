@@ -71,7 +71,9 @@ spec:
       labels:
         app.kubernetes.io/name: api-runtime
     spec:
-      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      # RUNTIME_SHUTDOWN_DRAIN_MS defaults to 25s; leave room to exit.
+      terminationGracePeriodSeconds: 40
       topologySpreadConstraints:
         - maxSkew: 1
           minDomains: 2
