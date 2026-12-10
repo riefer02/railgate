@@ -130,7 +130,9 @@ def rehearse(directory: Path, previous_ref: str) -> None:
         compose("logs", "--tail=30", "runtime", "runtime-b", "db", check=False)
         raise
     finally:
-        compose("down", "-v", check=False)
+        # Remove the images built for this throwaway project as well; otherwise
+        # each run leaves another set behind under its unique project name.
+        compose("down", "-v", "--rmi", "local", check=False)
         subprocess.run(["docker", "image", "rm", baseline_image], check=False)
 
 
