@@ -447,7 +447,8 @@ fn translate_path(path: &str, prefix: &str, rewrite: Option<&str>) -> String {
 /// `.` and `..` must be rejected before matching. Otherwise a path could match
 /// a permissive prefix and still reach a different upstream path once the
 /// normalizer drops those segments. Percent-encoded dots count: upstreams
-/// commonly decode `%2e%2e` after routing.
+/// commonly decode `%2e%2e` after routing, and a framework that decodes twice
+/// would otherwise see `%252e%252e` as the same traversal.
 pub(crate) fn has_dot_segments(path: &str) -> bool {
     if !path.contains('%') {
         return path
@@ -455,8 +456,35 @@ pub(crate) fn has_dot_segments(path: &str) -> bool {
             .any(is_dot_segment);
     }
 
-    // Decode only the escapes that matter, in one pass, into a byte buffer.
-    let bytes = path.as_bytes();
+    decoded_has_dot_segment(&decode_path_shape_twice(path))
+}
+
+/// A backslash is not a path separator to us, but WHATWG URL parsing treats it
+/// as one for http(s). Reject it outright so the path we authorize is the path
+/// we forward.
+pub(crate) fn is_unsafe_path(path: &str) -> bool {
+    // Semicolons are path parameters to several frameworks (`..;/admin`).
+    // The gateway does not interpret them, so accepting one would let the
+    // authorized path differ from the path an upstream executes.
+    if path.contains('\\') || path.contains(';') {
+        return true;
+    }
+
+    if !path.contains('%') {
+        return has_dot_segments(path);
+    }
+
+    let decoded = decode_path_shape_twice(path);
+
+    decoded
+        .iter()
+        .any(|byte| matches!(byte, b'\\' | b';'))
+        || decoded_has_dot_segment(&decoded)
+}
+
+/// One decoding pass over the escapes that change path shape. `%25` is decoded
+/// too so a second pass can find an escape that was double-encoded.
+fn decode_path_shape(bytes: &[u8]) -> Vec<u8> {
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
 
@@ -467,23 +495,19 @@ pub(crate) fn has_dot_segments(path: &str) -> bool {
                 bytes[index + 2].to_ascii_lowercase(),
             );
 
-            match escape {
-                (b'2', b'e') => {
-                    decoded.push(b'.');
-                    index += 3;
-                    continue;
-                }
-                (b'2', b'f') => {
-                    decoded.push(b'/');
-                    index += 3;
-                    continue;
-                }
-                (b'5', b'c') => {
-                    decoded.push(b'\\');
-                    index += 3;
-                    continue;
-                }
-                _ => {}
+            let decoded_byte = match escape {
+                (b'2', b'e') => Some(b'.'),
+                (b'2', b'f') => Some(b'/'),
+                (b'5', b'c') => Some(b'\\'),
+                (b'2', b'5') => Some(b'%'),
+                (b'3', b'b') => Some(b';'),
+                _ => None,
+            };
+
+            if let Some(byte) = decoded_byte {
+                decoded.push(byte);
+                index += 3;
+                continue;
             }
         }
 
@@ -492,22 +516,25 @@ pub(crate) fn has_dot_segments(path: &str) -> bool {
     }
 
     decoded
-        .split(|byte| *byte == b'/' || *byte == b'\\')
-        .any(|segment| segment == b"." || segment == b"..")
 }
 
-/// A backslash is not a path separator to us, but WHATWG URL parsing treats it
-/// as one for http(s). Reject it outright so the path we authorize is the path
-/// we forward.
-pub(crate) fn is_unsafe_path(path: &str) -> bool {
-    // Semicolons are path parameters to several frameworks (`..;/admin`).
-    // The gateway does not interpret them, so accepting one would let the
-    // authorized path differ from the path an upstream executes.
-    path.contains('\\')
-        || path.contains(';')
-        || path.contains("%3b")
-        || path.contains("%3B")
-        || has_dot_segments(path)
+/// Two passes: the path as sent, then the escapes that pass produced. A server
+/// that decodes three times is out of scope; two is what the common
+/// double-decoding proxies do.
+fn decode_path_shape_twice(path: &str) -> Vec<u8> {
+    let once = decode_path_shape(path.as_bytes());
+
+    if once == path.as_bytes() {
+        return once;
+    }
+
+    decode_path_shape(&once)
+}
+
+fn decoded_has_dot_segment(decoded: &[u8]) -> bool {
+    decoded
+        .split(|byte| *byte == b'/' || *byte == b'\\')
+        .any(|segment| segment == b"." || segment == b"..")
 }
 
 fn is_dot_segment(segment: &str) -> bool {
@@ -1511,6 +1538,15 @@ mod tests {
         assert!(!has_dot_segments("/a/b"));
         assert!(!has_dot_segments("/a..b/c"));
         assert!(!has_dot_segments("/a%2Fb"));
+    }
+
+    #[test]
+    fn double_encoded_shape_escapes_are_still_rejected() {
+        assert!(has_dot_segments("/a/%252e%252e/b"));
+        assert!(is_unsafe_path("/api/x/%252e%252e/admin"));
+        assert!(is_unsafe_path("/api/x/..%253b/admin"));
+        assert!(is_unsafe_path("/api/x%255c..%255cadmin"));
+        assert!(!is_unsafe_path("/api/100%2525/complete"));
     }
 
     #[test]
