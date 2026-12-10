@@ -18,6 +18,14 @@ def observations(artifacts, jobs):
         job = traces.get((artifact["tenant_id"], artifact["job_id"]))
         if not job:
             raise ValueError("a runtime output is unavailable")
+        if job["outcome"] is None:
+            # The completion feed outlives the job row, but scoring needs the
+            # outcome. Sending an observation without one makes the SQL scorer
+            # mark a valid output as malformed instead of reporting the gap.
+            raise ValueError(
+                "a retained runtime completion no longer has its job row; "
+                "score the day before job retention removes it"
+            )
         yield {
             "artifact_id": artifact["artifact_id"],
             "runtime_outcome": job["outcome"],
