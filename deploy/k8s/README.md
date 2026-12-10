@@ -47,9 +47,13 @@ Configure the following for your cluster before applying the manifests:
   into the runtime HPA. CPU remains a second signal. Check ramp-up,
   stabilization, Postgres pool headroom, and the effect of tenant caps before
   raising the HPA maximum.
-- **Reference connector.** Configure both `RUNTIME_CONNECTOR_TENANT` and
-  `RUNTIME_CONNECTOR_CUSTOMER` when enabling it in production. Scope the origin
-  and its read credential to that partition.
+- **Job backend.** A production runtime refuses to start unless exactly one
+  backend is configured: the reference connector (`RUNTIME_CONNECTOR_BASE_URL`
+  plus `RUNTIME_CONNECTOR_TENANT` and `RUNTIME_CONNECTOR_CUSTOMER`) or the
+  record-note tool (`RUNTIME_NOTE_TOOL_URL` and its signing key). The sample
+  leaves both commented out; uncomment and fill one in before applying, or the
+  pod exits with a configuration error. Scope the connector origin and its read
+  credential to that partition.
 
 Apply database migrations with schema-owner credentials before starting the
 serving deployments. For a first local run with bundled Postgres and an IdP,
