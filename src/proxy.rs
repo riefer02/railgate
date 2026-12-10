@@ -107,6 +107,10 @@ pub(crate) async fn forward(
     }
 
     let (parts, body) = request.into_parts();
+    // Armed before any fallible work below. A half-open probe that fails to
+    // build its request would otherwise leave `probing` set forever, and every
+    // later request would be rejected until a restart.
+    let mut breaker = BreakerGuard::new(Arc::clone(breakers), upstream_id);
 
     // Decide from the body, not a header an earlier stage may or may not have
     // set. An unknown size is treated as a body: replaying a write with an
@@ -135,7 +139,6 @@ pub(crate) async fn forward(
         options.upstream_authorization.as_ref(),
         force_json,
     ));
-    let mut breaker = BreakerGuard::new(Arc::clone(breakers), upstream_id);
 
     retry.deposit(upstream_id);
 
@@ -780,7 +783,13 @@ fn client_location(value: &str, prefix: &str, rewrite: Option<&str>) -> Option<S
     let mapped = match rewrite {
         Some(rewrite) => {
             let rewrite = rewrite.trim_end_matches('/');
-            let rest = path.strip_prefix(rewrite)?;
+            // Only a whole segment belongs to the rewrite. `/v1beta/jobs` is
+            // not under `/v1`, and mapping it would produce a mounted path
+            // that does not exist.
+            if path != rewrite && !path.starts_with(&format!("{rewrite}/")) {
+                return None;
+            }
+            let rest = &path[rewrite.len()..];
             join_prefix(prefix, rest)
         }
         None if path == prefix
@@ -1565,6 +1574,11 @@ mod property_tests {
         assert_eq!(
             client_location("/v1/jobs/1", "/agent", Some("/v1")).as_deref(),
             Some("/agent/jobs/1")
+        );
+        assert_eq!(
+            client_location("/v1beta/jobs/1", "/agent", Some("/v1")),
+            None,
+            "a rewrite matches a whole segment, not a string prefix"
         );
         assert_eq!(
             client_location("https://idp.example/jobs/1", "/agent", None),

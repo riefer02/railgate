@@ -269,12 +269,26 @@ impl ApiKeyStore for CachedApiKeyStore {
         key: NewApiKey,
         audit: Option<AuditIntent>,
     ) -> Result<(), StoreError> {
-        self.negative.invalidate(&key.key_id);
-        self.tombstones.invalidate(&key.key_id);
+        let key_id = key.key_id.clone();
+        self.negative.invalidate(&key_id);
+        self.tombstones.invalidate(&key_id);
 
-        self.inner
+        let result = self
+            .inner
             .insert_key_with_audit(key, audit)
-            .await
+            .await;
+
+        // A lookup that began before this write can still decide to cache a
+        // miss after it. Bumping the generation after the write makes that
+        // lookup discard its negative entry, so the new key is not rejected
+        // for the negative TTL.
+        if result.is_ok() {
+            self.generation
+                .fetch_add(1, Ordering::AcqRel);
+            self.negative.invalidate(&key_id);
+        }
+
+        result
     }
 
     async fn rotate_key_with_audit(
@@ -283,13 +297,26 @@ impl ApiKeyStore for CachedApiKeyStore {
         new: NewApiKey,
         audit: Vec<AuditIntent>,
     ) -> Result<bool, StoreError> {
+        let new_id = new.key_id.clone();
         self.invalidate_local(old);
-        self.negative.invalidate(&new.key_id);
-        self.tombstones.invalidate(&new.key_id);
+        self.negative.invalidate(&new_id);
+        self.tombstones.invalidate(&new_id);
 
-        self.inner
+        let result = self
+            .inner
             .rotate_key_with_audit(old, new, audit)
-            .await
+            .await;
+
+        if result
+            .as_ref()
+            .is_ok_and(|rotated| *rotated)
+        {
+            self.generation
+                .fetch_add(1, Ordering::AcqRel);
+            self.negative.invalidate(&new_id);
+        }
+
+        result
     }
 
     async fn revoke_by_key_id_with_audit(
@@ -517,6 +544,22 @@ mod tests {
                 .unwrap()
                 .is_some(),
             "insert clears the negative entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn publishing_a_key_bumps_the_generation_after_the_write() {
+        let (_inner, store) = store_with_key(Duration::from_secs(30));
+        let before = store.generation.load(Ordering::Acquire);
+
+        store
+            .insert_key_with_audit(key("published"), None)
+            .await
+            .expect("insert");
+
+        assert!(
+            store.generation.load(Ordering::Acquire) > before,
+            "a lookup that raced the insert must discard its cached miss"
         );
     }
 
