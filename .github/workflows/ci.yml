@@ -290,9 +290,17 @@ jobs:
     name: Publish verified images
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [fmt, clippy, architecture, schemas, workflow-lint, test, manifests, deny,
-            runtime-fmt, runtime-clippy, runtime-test, alerts, runtime-deny, runtime-architecture]
+            frontend, frontend-e2e, runtime-fmt, runtime-clippy, runtime-test, alerts,
+            runtime-deny, runtime-architecture]
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    # The workflow-level concurrency cancels superseded validation runs. A
+    # release is different: cancelling between the gateway and runtime pushes
+    # would publish a pair with no attestations, so let a new push wait for the
+    # previous publish instead.
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
