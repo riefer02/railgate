@@ -91,7 +91,11 @@ TOKEN=$(curl -fsS -X POST http://127.0.0.1:8099/token \
     python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 
 curl -fsS -H "authorization: Bearer $TOKEN" \
-    http://127.0.0.1:8080/agent/dashboard | grep -q "Runtime operations"
+    http://127.0.0.1:8082/dashboard | grep -q "Runtime operations"
+# The console is served by the operations listener and fetches approvals from
+# that same origin; both must work there, not through the API route.
+curl -fsS -H "authorization: Bearer $TOKEN" \
+    "http://127.0.0.1:8082/approvals?limit=1" >/dev/null
 curl -fsS -H "authorization: Bearer $TOKEN" \
     "http://127.0.0.1:8080/agent/approvals?limit=1" >/dev/null
 

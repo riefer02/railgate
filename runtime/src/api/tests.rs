@@ -570,6 +570,39 @@ async fn operational_endpoints_are_not_on_the_job_api_router() {
 }
 
 #[tokio::test]
+async fn the_console_listener_serves_the_approval_routes_it_calls() {
+    let (state, _) = state_with_sink();
+    let ops = ops_router(state);
+
+    // A missing route is 404; a present one rejects the request before any
+    // store call because these tests send no token.
+    for path in [
+        "/approvals?limit=1",
+        "/approvals/export?limit=1",
+        "/approvals/events",
+        "/approvals/reconciliation",
+        "/jobs/00000000-0000-0000-0000-000000000000/approvals",
+    ] {
+        let response = ops
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .expect("ops response");
+
+        assert_ne!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{path} is missing from the listener that serves the console"
+        );
+    }
+}
+
+#[tokio::test]
 async fn approval_export_requires_an_approver_role() {
     let (app, _) = app_with_sink();
     let denied = app

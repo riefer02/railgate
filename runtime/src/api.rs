@@ -151,7 +151,9 @@ impl FromRequestParts<AppState> for Authenticated {
 /// `ops_router` on separate ports so a prefix proxy cannot reach health,
 /// metrics, or the dashboard.
 pub fn router(state: AppState) -> Router {
-    api_router(state.clone()).merge(ops_router(state))
+    // The approval routes are already on `api_router`, so merge only the
+    // operational routes here; merging `ops_router` would duplicate them.
+    api_router(state.clone()).merge(operational_routes().with_state(state))
 }
 
 /// The authenticated job/approval API. It never serves operational endpoints.
@@ -161,6 +163,17 @@ pub fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/jobs", post(create_job))
         .route("/jobs/{id}", get(get_job).delete(cancel_job))
+        .merge(approval_console_routes())
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .layer(middleware::from_fn(observe))
+        .with_state(state)
+}
+
+/// Approval read and decision routes. The console is served by `ops_router`
+/// and fetches them relative to its own origin, so both listeners must expose
+/// the same set; each route authenticates the approver independently.
+fn approval_console_routes() -> Router<AppState> {
+    Router::new()
         .route("/jobs/{id}/approvals", get(job_approvals))
         .route("/approvals", get(pending_approvals))
         .route("/approvals/export", get(export_approvals))
@@ -176,14 +189,23 @@ pub fn api_router(state: AppState) -> Router {
             "/approvals/{id}/items/{action_id}/decision",
             post(decide_item),
         )
-        .layer(DefaultBodyLimit::max(max_body_bytes))
-        .layer(middleware::from_fn(observe))
-        .with_state(state)
 }
 
 /// Probes, metrics, and the read/decision dashboard. Bind this listener to a
 /// private interface; it is not part of the job API's trust boundary.
 pub fn ops_router(state: AppState) -> Router {
+    let max_body_bytes = state.max_body_bytes;
+
+    operational_routes()
+        // The console loads and decides approvals from this origin. Without
+        // these routes its relative fetches 404 on the split-listener shape
+        // every deployment uses.
+        .merge(approval_console_routes())
+        .layer(DefaultBodyLimit::max(max_body_bytes))
+        .with_state(state)
+}
+
+fn operational_routes() -> Router<AppState> {
     Router::new()
         .route("/dashboard", get(crate::dashboard::page))
         .route("/dashboard.js", get(crate::dashboard::script))
@@ -191,7 +213,6 @@ pub fn ops_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics_endpoint))
-        .with_state(state)
 }
 
 /// One span/log line and one bounded-label counter per request. Without this
