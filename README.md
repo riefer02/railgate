@@ -442,7 +442,8 @@ caps the sum of configured admission costs and requires an explicit default tool
 cost. Configure the cap consistently across the run's governed routes.
 Actual provider billing still belongs to the provider. Sequence rules govern
 admission order. Workflows that depend on external execution order must enforce
-it where they dispatch the actions.
+it where they dispatch the actions. Startup warns for any sequence route that
+does not set `require_run_grant`, because its ledger row is otherwise optional.
 
 Without a `sequence` block, or without either a header or a required run grant,
 no ledger row is written and no sequence policy is evaluated. The plain ledger walk checks
@@ -599,7 +600,9 @@ for an admin token with `config:read`, keeps it in memory for the page, and poll
 `GET /v1/system/health` every five seconds. The page leads with one verdict and an
 attention list, then four vitals and a compact row per subsystem — readiness, database,
 route table, authentication, upstreams, audit/ledger, traffic, and (when
-`RUNTIME_OPS_URL` is set) the runtime. The runtime row carries a compact queue
+`RUNTIME_OPS_URL` is set) the runtime. The audit/ledger row includes the outcome
+completeness report for the last hour and the number of sequence routes that still allow
+admission without a run grant. The runtime row carries a compact queue
 summary — queued, running, awaiting approval, retrying, saturated tenants, pending
 and expiring approvals, and worker heartbeat age — and the footer links to the
 runtime console and, when `FLEET_URL` is set, the fleet dashboard. Rows expand in

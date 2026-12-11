@@ -46,7 +46,9 @@ server-side adapter:
 The local dashboard remains the exact "what is wrong on this replica now?"
 view: readiness, database pool, route table, breaker state, audit/ledger, and
 the five-minute local traffic window. Fleet rates and history are not claimed
-by the local page.
+by the local page. The audit/ledger card also runs one bounded, cached SQL
+report (outcome completeness, [ADR 0022](0022-outcome-completeness.md)); it is a
+read model refreshed at most once a minute, not a metrics series.
 
 ## Query shape
 

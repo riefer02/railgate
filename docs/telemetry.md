@@ -95,8 +95,10 @@ must be exposed only on the monitoring network or behind a policy.
 The admin dashboard at `/dashboard` is a per-replica read model, not a metrics
 store. A bounded in-process sampler keeps its five-minute traffic window warm
 every 15 seconds, and the snapshot labels its `source` as `local` until a
-Prometheus adapter is introduced ([ADR 0018](adr/0018-fleet-metrics.md)). Its
-runtime card reads `runtime_ready`, the queue-age gauges, the job,
+Prometheus adapter is introduced ([ADR 0018](adr/0018-fleet-metrics.md)). The
+audit/ledger card also runs one bounded, cached ledger/audit completeness query
+([ADR 0022](adr/0022-outcome-completeness.md)). The runtime card reads
+`runtime_ready`, the queue-age gauges, the job,
 store and lease failure counters, and the JWKS age from the runtime's operations
 listener when `RUNTIME_OPS_URL` is set. Those names are a small cross-service
 compatibility surface: rename one in `runtime/src/metric_names.rs` and update
@@ -133,7 +135,9 @@ caller identity comes from `ConnectInfo`, not forwarding headers.
 - Control-plane audit: append-only hash chain in Postgres, fed by a durable
   outbox in the same transaction as the mutation.
 - Data-plane audit: bounded per-replica queue, batched, may drop with a metric; the
-  written and dropped counters measure the ADR 0021 loss budget.
+  written and dropped counters measure the ADR 0021 loss budget. Outcome completeness is
+  a read-only ledger/audit join (ADR 0022), not a metrics series; the dashboard caches a
+  one-hour report for a minute and the CLI/HTTP expose it on demand.
 - Call ledger: shared Postgres, synchronous, fail-closed, whole-run retention.
 
 ### Runtime job
