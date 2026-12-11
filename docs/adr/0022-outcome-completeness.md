@@ -101,6 +101,10 @@ dashboard keeps its own sixty-second cache; both read the same report shape.
   unjoinable call. The six-hour 0.1% alert from ADR 0021 remains the write-loss
   SLO; the card is the local, one-replica view and
   `OutcomeCompletenessBudget` is the fleet completeness signal.
+- [ADR 0023](0023-production-evidence-contract.md) states the production
+  contract these tiers serve: admission is fail-closed, edge outcomes are
+  durable but best-effort and measured, and per-call durable outcomes wait for
+  a contract.
 - Domain success is still the runtime's record. A gateway `200` with a
   JSON-RPC tool error is an edge success; the runtime job state and evidence
   answer whether the work was correct.

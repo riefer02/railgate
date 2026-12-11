@@ -187,7 +187,8 @@ pub trait JobStore: Send + Sync {
     async fn ping(&self) -> Result<(), StoreError>;
 }
 pub(crate) const COLUMNS: &str = "id, tenant_id, job_type, state, customer_id, subject, actor, \
-     parent_request_id, parent_trace_id, parent_span_id, parent_trace_flags, input, \
+     parent_request_id, gateway_request_id, parent_trace_id, parent_span_id, \
+     parent_trace_flags, input, \
      outcome, error_code, error_message, progress, created_at, updated_at, attempts, \
      lease_id, checkpoint, admitted_scopes, provenance";
 
@@ -227,6 +228,7 @@ pub(crate) fn row_to_job(row: &PgRow) -> Result<Job, sqlx::Error> {
             .map(|Json(value)| value),
         actor,
         parent_request_id: row.try_get("parent_request_id")?,
+        gateway_request_id: row.try_get("gateway_request_id")?,
         parent_trace_id: row.try_get("parent_trace_id")?,
         parent_span_id: row.try_get("parent_span_id")?,
         parent_trace_flags: row

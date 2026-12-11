@@ -64,6 +64,10 @@
       "type": ["string", "null"],
       "maxLength": 128
     },
+    "gateway_request_id": {
+      "type": ["string", "null"],
+      "maxLength": 128
+    },
     "run_id": {
       "type": ["string", "null"],
       "maxLength": 128

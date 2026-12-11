@@ -327,6 +327,7 @@ async fn create_job(
         .action_scopes_for(&body.job_type)
         .to_vec();
     let idempotency = idempotency(&headers, &body, customer_id.as_deref())?;
+    let gateway_request_id = gateway_request_id(&headers);
     let (parent_trace_id, parent_span_id, parent_trace_flags) = trace_context(&headers);
     let requires_approval = target.is_some() || state.policy.requires(&body.job_type);
     let new = NewJob {
@@ -337,6 +338,7 @@ async fn create_job(
         subject: Some(claims.subject.clone()),
         actor: claims.actor.clone(),
         parent_request_id: claims.parent_request_id.clone(),
+        gateway_request_id,
         parent_trace_id,
         parent_span_id,
         parent_trace_flags,
@@ -1004,6 +1006,24 @@ fn validate(body: &CreateJob) -> Result<(), ApiError> {
     }
 
     Ok(())
+}
+
+/// The gateway's `x-request-id`, used only to correlate admission evidence
+/// with this job (ADR 0023). Absent when the runtime is called directly. An
+/// invalid value is ignored, like invalid trace context, rather than rejecting
+/// an otherwise valid admission.
+fn gateway_request_id(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 128
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic())
+        })
+        .map(str::to_owned)
 }
 
 /// Parse the W3C `traceparent` header. Invalid context is ignored rather than

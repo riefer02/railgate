@@ -48,7 +48,11 @@ completed output artifacts. It never writes to the runtime database. See
 `src/admin/accounting/observer.rs`. The
 target boundary in [ADR 0008](adr/0008-agent-runtime-boundary.md) has the gateway admit
 and grant, proxy the control-plane job API, and record admission evidence; the wire
-contract is [`schemas/job-api.v1.yaml`](../schemas/job-api.v1.yaml).
+contract is [`schemas/job-api.v1.yaml`](../schemas/job-api.v1.yaml). The gateway
+stamps every proxied request with `x-request-id`; the runtime persists it as the
+job's internal `gateway_request_id` and includes it in its evidence envelope, so
+admission and execution evidence can be correlated without either side reading
+the other's tables ([ADR 0023](adr/0023-production-evidence-contract.md)).
 
 The runtime is the independent `api-runtime` workspace under `runtime/`. It has its
 own `Cargo.lock`, its own database, and its own migrations under

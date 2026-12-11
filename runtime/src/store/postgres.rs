@@ -164,8 +164,9 @@ impl PgJobStore {
             "INSERT INTO jobs
              (id, tenant_id, job_type, state, customer_id, subject, actor,
               parent_request_id, parent_trace_id, parent_span_id, parent_trace_flags,
-              input, idempotency_key, request_hash, admitted_scopes, provenance)
-             VALUES ($1, $2, $3, $14, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15, $16)
+              input, idempotency_key, request_hash, admitted_scopes, provenance,
+              gateway_request_id)
+             VALUES ($1, $2, $3, $14, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15, $16, $17)
              ON CONFLICT (tenant_id, subject, idempotency_key)
                  WHERE idempotency_key IS NOT NULL
                  DO NOTHING
@@ -187,6 +188,7 @@ impl PgJobStore {
         .bind(state.as_str())
         .bind(&new.admitted_scopes)
         .bind(new.provenance.as_ref().map(Json))
+        .bind(&new.gateway_request_id)
         .fetch_optional(&mut **transaction)
         .await?;
 
@@ -886,6 +888,7 @@ mod tests {
         cancellation_wins_the_job_state_but_revocation_is_still_recorded,
         a_manifest_item_denial_is_stored_and_blocks_consumption,
         a_job_round_trips_and_transitions,
+        a_gateway_request_id_round_trips,
         an_idempotency_key_returns_the_original_job_or_conflicts,
         retention_removes_old_terminal_jobs,
         output_completions_survive_job_retention,
@@ -912,6 +915,7 @@ mod tests {
                 iss: None,
             }),
             parent_request_id: Some("req-1".to_owned()),
+            gateway_request_id: None,
             parent_trace_id: None,
             parent_span_id: None,
             parent_trace_flags: None,
@@ -935,6 +939,20 @@ mod tests {
             target: None,
             expires_at: OffsetDateTime::now_utc() + time::Duration::hours(1),
         }
+    }
+
+    async fn a_gateway_request_id_round_trips(pool: PgPool) {
+        let store = PgJobStore::new(pool);
+        let mut new = new_job("gateway-request");
+        new.gateway_request_id = Some("gw-request-1".to_owned());
+
+        let created = store.create(new).await.expect("create");
+        let job = store
+            .get(&created.tenant_id, created.id)
+            .await
+            .expect("get");
+
+        assert_eq!(job.gateway_request_id.as_deref(), Some("gw-request-1"));
     }
 
     async fn provenance_queries_read_the_admitted_revision_from_postgres(pool: PgPool) {
