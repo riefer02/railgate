@@ -149,10 +149,25 @@ pub async fn process_one(
     evidence: &dyn EvidenceSink,
     config: &WorkerConfig,
 ) -> Result<bool, StoreError> {
-    let Some(mut job) = store
+    let began = std::time::Instant::now();
+    let claimed = store
         .claim_next(&config.id, config.lease)
-        .await?
-    else {
+        .await;
+    metrics::histogram!(metric_names::CLAIM_SECONDS).record(began.elapsed().as_secs_f64());
+    let job = match claimed {
+        Ok(job) => {
+            let outcome = if job.is_some() { "claimed" } else { "empty" };
+            metrics::counter!(metric_names::CLAIM_ATTEMPTS_TOTAL, "outcome" => outcome)
+                .increment(1);
+            job
+        }
+        Err(error) => {
+            metrics::counter!(metric_names::CLAIM_ATTEMPTS_TOTAL, "outcome" => "error")
+                .increment(1);
+            return Err(error);
+        }
+    };
+    let Some(mut job) = job else {
         return Ok(false);
     };
 
@@ -1086,7 +1101,8 @@ fn idle_sleep(idle: Duration) -> Duration {
         return idle;
     }
 
-    idle + Duration::from_millis(fastrand::u64(0..=250))
+    // Saturating: the configured interval is not bounded above.
+    idle.saturating_add(Duration::from_millis(fastrand::u64(0..=250)))
 }
 
 /// Deletes terminal jobs on a timer. `retention` is the age of the oldest job
@@ -1200,6 +1216,12 @@ pub async fn run_lease_sweep(
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+    // Startup repairs the counter; this keeps a long-lived process honest
+    // against a restore, a manual write, or a rare race in the trigger. Every
+    // tenth sweep keeps the full scan off the normal path.
+    let reconcile_every = 10_u32;
+    let mut sweeps = 0_u32;
+
     loop {
         if *shutdown.borrow() {
             return;
@@ -1227,6 +1249,17 @@ pub async fn run_lease_sweep(
             }
             Err(error) => tracing::warn!(%error, "lease sweep failed"),
         }
+
+        sweeps = sweeps.wrapping_add(1);
+        // The first sweep is the retry after a failed startup reconcile: until
+        // it succeeds, a restored tenant is invisible to every claim.
+        if sweeps <= 1 || sweeps.is_multiple_of(reconcile_every) {
+            match store.reconcile_slots().await {
+                Ok(0) => {}
+                Ok(repaired) => tracing::info!(repaired, "repaired tenant running counters"),
+                Err(error) => tracing::warn!(%error, "tenant counter reconcile failed"),
+            }
+        }
     }
 }
 
@@ -1247,6 +1280,12 @@ pub async fn run_forever(
     heartbeat: Heartbeat,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
+    // An empty claim is now a counter lookup, not a queue scan, so a worker can
+    // afford to look again quickly. That matters because the worker that just
+    // finished a job is the one best placed to take the slot it freed: sitting
+    // out a full idle interval while another tenant has work is lost capacity.
+    let mut backoff = Duration::ZERO;
+
     loop {
         if *shutdown.borrow() {
             return;
@@ -1264,14 +1303,18 @@ pub async fn run_forever(
         )
         .await
         {
-            Ok(true) => {}
+            Ok(true) => backoff = Duration::ZERO,
             Ok(false) => {
+                backoff = next_idle_backoff(backoff, idle);
                 tokio::select! {
                     _ = shutdown.changed() => return,
-                    _ = tokio::time::sleep(idle_sleep(idle)) => {}
+                    _ = tokio::time::sleep(idle_sleep(backoff)) => {}
                 }
             }
             Err(error) => {
+                // A failing store is not a reason to poll faster: stay at the
+                // configured idle interval and let the warning repeat.
+                backoff = Duration::ZERO;
                 tracing::warn!(%error, "worker iteration failed");
                 tokio::select! {
                     _ = shutdown.changed() => return,
@@ -1280,6 +1323,23 @@ pub async fn run_forever(
             }
         }
     }
+}
+
+/// Start a short retry after an empty claim and grow to the configured idle.
+/// The first step is capped at 50 ms (or `idle`, whichever is shorter) so a slot
+/// freed by another worker is picked up without a full interval of silence.
+fn next_idle_backoff(current: Duration, idle: Duration) -> Duration {
+    if idle.is_zero() {
+        return Duration::ZERO;
+    }
+    if current.is_zero() {
+        return idle.min(Duration::from_millis(50));
+    }
+    // `* 2` panics on overflow, and the idle interval is configuration.
+    current
+        .checked_mul(2)
+        .unwrap_or(idle)
+        .min(idle)
 }
 
 /// Restarts a worker that exits without a shutdown. Connector panics are caught

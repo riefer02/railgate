@@ -130,6 +130,16 @@ impl PgJobStore {
             .bind(&new.tenant_id)
             .execute(&mut **transaction)
             .await?;
+        // The claim selects tenants from this table. Admission is the one place
+        // a tenant first has queued work, so it is the one place a row must
+        // appear before a worker can see it. Idempotent and index-only.
+        sqlx::query(
+            "INSERT INTO tenant_running (tenant_id) VALUES ($1)
+             ON CONFLICT (tenant_id) DO NOTHING",
+        )
+        .bind(&new.tenant_id)
+        .execute(&mut **transaction)
+        .await?;
         let at_capacity: bool = sqlx::query_scalar(
             "SELECT EXISTS (
                 SELECT 1 FROM jobs
@@ -297,73 +307,98 @@ impl JobStore for PgJobStore {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
             .await?;
-        // Skip saturated tenants before walking the globally ordered queue.
-        // The candidate is advisory. The final count must use a fresh snapshot
-        // after acquiring its per-tenant lock because another claim may commit.
-        let tenant: Option<String> = sqlx::query_scalar(
-            "WITH saturated AS MATERIALIZED (
-                 SELECT tenant_id FROM jobs WHERE state = 'running'
-                 GROUP BY tenant_id HAVING count(*) >= $1
-             )
-             SELECT q.tenant_id FROM jobs q
-             WHERE q.state = 'queued' AND (q.retry_at IS NULL OR q.retry_at <= now())
-               AND NOT EXISTS (SELECT 1 FROM saturated s WHERE s.tenant_id = q.tenant_id)
-             ORDER BY q.created_at, q.id LIMIT 1",
+
+        // Candidates come from the counter, never from the queue: each tenant
+        // with capacity contributes at most its oldest runnable job. A
+        // saturated tenant is skipped by the join, so a full fleet does not
+        // walk the backlog (ADR 0019). The per-tenant probe is one index scan.
+        //
+        // The window is what makes a fleet busy. With a single candidate every
+        // idle worker races for the same tenant and all but one lose the lock,
+        // so a deployment with eight free slots still claims one job per wake.
+        // A worker takes the oldest job among the tenants it can lock, which
+        // keeps per-tenant FIFO and bounded cross-tenant reordering.
+        const CANDIDATE_WINDOW: i64 = 8;
+        let candidates: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT q.tenant_id, q.id
+             FROM tenant_running t
+             JOIN LATERAL (
+                 SELECT j.id, j.tenant_id, j.created_at
+                 FROM jobs j
+                 WHERE j.tenant_id = t.tenant_id
+                   AND j.state = 'queued'
+                   AND (j.retry_at IS NULL OR j.retry_at <= now())
+                 ORDER BY j.created_at, j.id
+                 LIMIT 1
+             ) q ON true
+             WHERE t.running < $1
+             ORDER BY q.created_at, q.id
+             LIMIT $2",
         )
         .bind(i64::from(self.tenant_running_limit))
-        .fetch_optional(&mut *transaction)
+        .bind(CANDIDATE_WINDOW)
+        .fetch_all(&mut *transaction)
         .await?;
-        let Some(tenant) = tenant else {
-            transaction.commit().await?;
-            return Ok(None);
-        };
-        let acquired: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 371846980))")
-                .bind(&tenant)
-                .fetch_one(&mut *transaction)
-                .await?;
-        if !acquired {
-            transaction.commit().await?;
-            return Ok(None);
-        }
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE jobs
-             SET state = 'running', claimed_by = $1,
-                 attempts = attempts + 1,
-                 lease_id = lease_id + 1,
-                 lease_expires_at = now() + ($2::bigint * interval '1 millisecond'),
-                 retry_at = NULL,
-                 updated_at = now()
-             WHERE id = (
-                 SELECT id FROM jobs
-                 WHERE tenant_id = $3 AND state = 'queued'
-                   AND (retry_at IS NULL OR retry_at <= now())
+
+        for (tenant, id) in candidates {
+            // The counter is a candidate filter, not the authority. Capacity
+            // can move between the join and the claim, and a restored counter
+            // can be stale, so the last slot is still decided by the exact
+            // count below. The lock is `try_`: a worker that loses the race
+            // moves on instead of queueing behind another worker's commit.
+            // Blocking here serialises every claim for a tenant across its
+            // commit, which measured 8x worse on a single tenant (ADR 0019).
+            let acquired: bool = sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 371846980))",
+            )
+            .bind(&tenant)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if !acquired {
+                continue;
+            }
+
+            // This update is what makes the job `running`; the trigger
+            // increments the counter in the same transaction. The `NOT EXISTS`
+            // count is the authoritative cap: one index scan bounded by the
+            // tenant's running limit, so it cannot drift with the derived
+            // table. A job that left the queue since the candidate read simply
+            // writes nothing.
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE jobs
+                 SET state = 'running', claimed_by = $1,
+                     attempts = attempts + 1,
+                     lease_id = lease_id + 1,
+                     lease_expires_at = now() + ($2::bigint * interval '1 millisecond'),
+                     retry_at = NULL,
+                     updated_at = now()
+                 WHERE tenant_id = $3 AND id = $4 AND state = 'queued'
                    AND NOT EXISTS (
-                       SELECT 1 FROM jobs WHERE tenant_id = $3 AND state = 'running'
-                       OFFSET $4 LIMIT 1
+                       SELECT 1 FROM jobs
+                       WHERE tenant_id = $3 AND state = 'running'
+                       OFFSET $5 LIMIT 1
                    )
-                 ORDER BY created_at, id
-                 LIMIT 1
-                 FOR UPDATE SKIP LOCKED
-             )
-             RETURNING {COLUMNS}"
-        )))
-        .bind(worker_id)
-        .bind(i64::try_from(lease.as_millis()).unwrap_or(i64::MAX))
-        .bind(tenant)
-        .bind(i64::from(
-            self.tenant_running_limit
-                .saturating_sub(1),
-        ))
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let job = row
-            .as_ref()
-            .map(row_to_job)
-            .transpose()
-            .map_err(StoreError::from)?;
+                 RETURNING {COLUMNS}"
+            )))
+            .bind(worker_id)
+            .bind(i64::try_from(lease.as_millis()).unwrap_or(i64::MAX))
+            .bind(&tenant)
+            .bind(id)
+            .bind(i64::from(
+                self.tenant_running_limit
+                    .saturating_sub(1),
+            ))
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if let Some(row) = row {
+                let job = row_to_job(&row).map_err(StoreError::from)?;
+                transaction.commit().await?;
+                return Ok(Some(job));
+            }
+        }
+
         transaction.commit().await?;
-        Ok(job)
+        Ok(None)
     }
 
     async fn requeue_expired(&self) -> Result<u64, StoreError> {
@@ -555,6 +590,30 @@ impl JobStore for PgJobStore {
         .execute(&mut *transaction)
         .await?;
         transaction.commit().await?;
+        Ok(result.rows_affected())
+    }
+
+    async fn reconcile_slots(&self) -> Result<u64, StoreError> {
+        // One statement, so the scan and the write cannot interleave with a
+        // half-applied count. A claim that commits mid-statement can leave the
+        // stored value one low or high until the next pass; the counter is a
+        // fairness cap, not a safety boundary, and the next sweep converges.
+        let result = sqlx::query(
+            "WITH actual AS (
+                 SELECT tenant_id,
+                        count(*) FILTER (WHERE state = 'running')::int AS running
+                 FROM jobs
+                 WHERE state IN ('queued', 'running')
+                 GROUP BY tenant_id
+             )
+             INSERT INTO tenant_running (tenant_id, running)
+             SELECT tenant_id, running FROM actual
+             ON CONFLICT (tenant_id) DO UPDATE
+                 SET running = EXCLUDED.running, updated_at = now()
+                 WHERE tenant_running.running IS DISTINCT FROM EXCLUDED.running",
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected())
     }
 
@@ -834,6 +893,10 @@ mod tests {
         a_cancelled_consumption_is_retained_until_reconciled,
         an_expired_lease_returns_the_job_to_the_queue,
         a_stale_lease_cannot_write_the_terminal_state,
+        the_tenant_counter_follows_running_transitions,
+        reconcile_slots_repairs_a_stale_counter,
+        a_restored_job_without_a_counter_row_is_repaired,
+        a_claim_walks_past_a_contended_tenant,
         ops_summary_counts_current_state_and_saturation,
     );
 
@@ -946,6 +1009,150 @@ mod tests {
         assert_eq!(
             ages.runnable_seconds, 0.0,
             "the only backlog belongs to a saturated tenant"
+        );
+    }
+
+    async fn tenant_running_count(pool: &PgPool, tenant: &str) -> i32 {
+        sqlx::query_scalar("SELECT running FROM tenant_running WHERE tenant_id = $1")
+            .bind(tenant)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn the_tenant_counter_follows_running_transitions(pool: PgPool) {
+        let store = PgJobStore::new(pool.clone());
+        store
+            .create(new_job("counted"))
+            .await
+            .unwrap();
+        store
+            .create(new_job("counted"))
+            .await
+            .unwrap();
+        assert_eq!(tenant_running_count(&pool, "counted").await, 0);
+
+        let first = store
+            .claim_next("worker", Duration::from_secs(60))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tenant_running_count(&pool, "counted").await, 1);
+
+        store
+            .transition("counted", first.id, Transition::succeeded("ok"))
+            .await
+            .unwrap();
+        assert_eq!(tenant_running_count(&pool, "counted").await, 0);
+
+        let second = store
+            .claim_next("worker", Duration::from_secs(60))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tenant_running_count(&pool, "counted").await, 1);
+
+        store
+            .cancel("counted", second.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            tenant_running_count(&pool, "counted").await,
+            0,
+            "cancelling a running job must release its slot"
+        );
+    }
+
+    async fn reconcile_slots_repairs_a_stale_counter(pool: PgPool) {
+        let store = PgJobStore::new(pool.clone());
+        store
+            .create(new_job("drifted"))
+            .await
+            .unwrap();
+        store
+            .claim_next("worker", Duration::from_secs(60))
+            .await
+            .unwrap()
+            .unwrap();
+
+        // A restore or a manual write can leave the derived table behind.
+        sqlx::query("UPDATE tenant_running SET running = 0 WHERE tenant_id = 'drifted'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(store.reconcile_slots().await.unwrap(), 1);
+        assert_eq!(tenant_running_count(&pool, "drifted").await, 1);
+
+        assert_eq!(
+            store.reconcile_slots().await.unwrap(),
+            0,
+            "a consistent table is not rewritten"
+        );
+    }
+
+    async fn a_restored_job_without_a_counter_row_is_repaired(pool: PgPool) {
+        // A restore copies `jobs`; the derived table is a migration concern.
+        // Until it is rebuilt the tenant is invisible to the claim, which is
+        // exactly why startup and the sweep reconcile before workers rely on it.
+        sqlx::query(
+            "INSERT INTO jobs (id, tenant_id, job_type, state, input)
+             VALUES (gen_random_uuid(), 'restored', 'report.generate', 'queued', '{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let store = PgJobStore::new(pool.clone());
+        assert!(
+            store
+                .claim_next("worker", Duration::from_secs(60))
+                .await
+                .unwrap()
+                .is_none(),
+            "a tenant with no counter row is not a candidate"
+        );
+
+        assert_eq!(store.reconcile_slots().await.unwrap(), 1);
+        assert!(
+            store
+                .claim_next("worker", Duration::from_secs(60))
+                .await
+                .unwrap()
+                .is_some(),
+            "the reconcile makes the restored tenant claimable"
+        );
+    }
+
+    async fn a_claim_walks_past_a_contended_tenant(pool: PgPool) {
+        // Eight tenants with work and as many concurrent claims. Each claim
+        // should find a tenant it can lock; with a single candidate they would
+        // all race for the same tenant and seven would come back empty.
+        let store = PgJobStore::new(pool.clone());
+        for tenant in 0..8 {
+            for _ in 0..5 {
+                store
+                    .create(new_job(&format!("spread-{tenant}")))
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let claims = (0..8).map(|index| {
+            let replica = PgJobStore::new(pool.clone());
+            async move {
+                replica
+                    .claim_next(&format!("spread-worker-{index}"), Duration::from_secs(60))
+                    .await
+                    .unwrap()
+            }
+        });
+        let claimed = futures_util::future::join_all(claims)
+            .await
+            .into_iter()
+            .filter(Option::is_some)
+            .count();
+        assert_eq!(
+            claimed, 8,
+            "the candidate window must spread eight claims across eight tenants"
         );
     }
 
@@ -2508,12 +2715,22 @@ mod tests {
             .expect("claim")
             .expect("queued job");
         assert_eq!(claimed.id, job.id);
+        assert_eq!(
+            tenant_running_count(&pool, &tenant).await,
+            1,
+            "a claim occupies one slot"
+        );
 
         let requeued = store
             .requeue_expired()
             .await
             .expect("requeue");
         assert_eq!(requeued, 1);
+        assert_eq!(
+            tenant_running_count(&pool, &tenant).await,
+            0,
+            "a bulk lease requeue must release the slot"
+        );
 
         let reclaimed = store
             .claim_next("worker-2", std::time::Duration::from_secs(30))

@@ -390,7 +390,15 @@ impl Config {
         }
 
         let db_max_connections: u32 = parse_or(&get, "RUNTIME_DB_MAX_CONNECTIONS", 10)?;
-        if db_max_connections <= worker_concurrency as u32 {
+        // A worker holds a connection for one statement, not for the whole job:
+        // the connector and the inference provider wait outside the pool, so a
+        // concurrent job costs pool wait rather than a pooled connection. The
+        // bound that matters is a renewal starving behind a claim stampede, not
+        // one connection per slot. Eight slots per connection is conservative:
+        // `claim_bench` holds 64 workers on a pool of 4 with no loss.
+        let slots = u32::try_from(worker_concurrency).unwrap_or(u32::MAX);
+        let minimum_pool = slots.div_ceil(8).max(2);
+        if db_max_connections < minimum_pool {
             return Err(ConfigError::Invalid("RUNTIME_DB_MAX_CONNECTIONS"));
         }
 

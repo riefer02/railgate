@@ -40,3 +40,42 @@ tests:
       - eval_time: 10m
         alertname: RuntimeQueueAgeHigh
         exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'runtime_claim_attempts_total{outcome="empty",instance="runtime-a"}'
+        values: '0+12x20'
+      - series: 'runtime_claim_attempts_total{outcome="claimed",instance="runtime-a"}'
+        values: '0+0.06x20'
+      - series: 'runtime_jobs{state="queued",instance="runtime-a"}'
+        values: '500+0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RuntimeClaimMostlyEmpty
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: RuntimeClaimMostlyEmpty
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Runtime workers cannot claim queued work"
+              description: "More than 90% of claim attempts found nothing while a backlog exists. Check per-tenant running limits, saturation, and idle backoff."
+  - interval: 1m
+    input_series:
+      - series: 'runtime_db_pool_in_use{instance="runtime-a"}'
+        values: '9.5+0x20'
+      - series: 'runtime_db_pool_size{instance="runtime-a"}'
+        values: '10+0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RuntimeDbPoolSaturated
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RuntimeDbPoolSaturated
+        exp_alerts:
+          - exp_labels:
+              instance: runtime-a
+              severity: warning
+            exp_annotations:
+              summary: "Runtime database pool is nearly exhausted"
+              description: "More than 90% of the pool has been in use for 5 minutes. Check slow statements before raising RUNTIME_DB_MAX_CONNECTIONS."

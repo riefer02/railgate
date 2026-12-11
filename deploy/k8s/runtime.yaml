@@ -36,6 +36,9 @@ data:
   # plus RUNTIME_NOTE_TOOL_SIGNING_KEY_PEM from the Secret.
   # RUNTIME_NOTE_TOOL_URL: https://notes.example.com
   RUNTIME_WORKER_CONCURRENCY: "4"
+  # Per tenant and shared across replicas, not per pod. With one allowed tenant
+  # this is the fleet's concurrent-job ceiling; raise it with the fleet
+  # (docs/runtime-capacity.md).
   RUNTIME_TENANT_RUNNING_LIMIT: "4"
   RUNTIME_DB_MAX_CONNECTIONS: "10"
   RUNTIME_DB_MIGRATE_ON_STARTUP: "false"

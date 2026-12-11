@@ -177,6 +177,15 @@ db-up-runtime:
     : "${DATABASE_URL:?DATABASE_URL is not set}"; \
     psql "$DATABASE_URL" -c 'CREATE DATABASE api_runtime' 2>/dev/null || true
 
+# Drop throwaway schemas left behind by an interrupted runtime Postgres test
+# run. A clean run drops its own; a killed one does not.
+db-clean-runtime:
+    @set -a; if [ -f .env ]; then . ./.env; fi; set +a; \
+    : "${RUNTIME_DATABASE_URL:?RUNTIME_DATABASE_URL is not set: point it at the runtime database}"; \
+    psql "$RUNTIME_DATABASE_URL" -v ON_ERROR_STOP=1 -Atc \
+      "SELECT format('DROP SCHEMA %I CASCADE;', nspname) FROM pg_namespace WHERE nspname LIKE 'runtime_test_%'" \
+    | psql "$RUNTIME_DATABASE_URL" -v ON_ERROR_STOP=1
+
 db-down:
     docker compose down
 

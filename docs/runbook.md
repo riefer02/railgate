@@ -760,7 +760,9 @@ timeout logs `drain timed out; exiting with connections still open` and exits 0.
 ## Runtime
 
 The agent runtime (`runtime/`) is a separate service with its own database and metrics.
-It validates tokens itself against the IdP's JWKS. Its API is exposed on its own
+It validates tokens itself against the IdP's JWKS. The arithmetic for slots,
+connections, tenants, and provider quota is in the
+[capacity model](runtime-capacity.md). Its API is exposed on its own
 listener; the gateway can proxy it as a configured `/agent` upstream route with OAuth
 exchange. The gateway does not interpret job state.
 
@@ -780,6 +782,19 @@ run, leave `RUNTIME_OPS_BIND` unset.
   awaiting approval and delayed retries. New submissions at capacity return
   `429 tenant_job_limit`. Check `runtime_oldest_queued_seconds` and connector
   latency before raising the cap.
+- **Claim capacity.** `runtime_claim_seconds` and
+  `runtime_claim_attempts_total{outcome="empty"}` describe the worker's view: how
+  long a claim attempt took, and how often it found nothing. Claims are flat in
+  backlog size: a trigger-maintained per-tenant counter selects candidates, the
+  exact per-tenant count still enforces the cap, and an empty claim retries in
+  50 ms before doubling to `RUNTIME_WORKER_IDLE_MS`
+  ([ADR 0019](adr/0019-claim-path-capacity.md)). The remaining ceiling is the
+  database write path (a claim, a transition, and two evidence inserts per job),
+  so replicas help until claim latency and write latency rise together. Claim
+  p99 above 50 ms means look before adding workers: check the database's write
+  path and the tenant count first. A restore that copies `jobs` without
+  `tenant_running` is repaired at startup; the runtime logs `repaired tenant
+  running counters at startup` when it happens.
 - **Queue visibility.** The ops listener's `/ops/summary` and the dashboard's
   queue panel show the same current state: `runtime_jobs{state}`,
   `runtime_tenants_saturated`, `runtime_approvals_pending`,
