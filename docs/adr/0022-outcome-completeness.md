@@ -65,13 +65,17 @@ exports:
 - `gateway_ledger_outcome_settled_requests`
 - `gateway_ledger_outcome_unknown_requests`
 - `gateway_ledger_outcome_unknown_ratio`
+- `gateway_ledger_outcome_unjoinable_calls`
 - `gateway_data_audit_enabled`
 
 `OutcomeCompletenessBudget` fires at a ratio above 1% for 30 minutes at warning
 severity. It uses the ratio directly, so there is no division and no `NaN` when
-a deployment has no settled requests. Every replica publishes the same global
-numbers, so the rule aggregates with `max by ()`: identical values must not add
-up, and a stale healthy replica must not dilute a real gap.
+a deployment has no settled requests. `OutcomeUnjoinableCalls` fires on any
+unjoinable call for 30 minutes: a ledger row without a request id can never be
+matched to an outcome, which is the same condition that makes the CLI exit
+non-zero. Every replica publishes the same global numbers, so both rules
+aggregate with `max by ()`: identical values must not add up, and a stale
+healthy replica must not dilute a real gap.
 
 With `DATA_AUDIT_ENABLED=false` the completeness series are absent by design;
 only the 0/1 switch is exported. An alert cannot page on a measurement the

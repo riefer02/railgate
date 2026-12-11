@@ -172,3 +172,29 @@ tests:
       - eval_time: 45m
         alertname: OutcomeCompletenessBudget
         exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'gateway_ledger_outcome_unjoinable_calls{instance="gateway-a"}'
+        values: '1x45'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OutcomeUnjoinableCalls
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: OutcomeUnjoinableCalls
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Ledger calls cannot be joined to an outcome"
+              description: "A call was admitted without a request id, so its outcome can never be joined. This is a code-path defect, not queue loss: check the request-id middleware and the ledger writer (ADR 0022)."
+
+  - interval: 1m
+    input_series:
+      - series: 'gateway_ledger_outcome_unjoinable_calls{instance="gateway-a"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: OutcomeUnjoinableCalls
+        exp_alerts: []

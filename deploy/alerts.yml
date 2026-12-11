@@ -257,6 +257,18 @@ groups:
           summary: "Admitted requests are missing their outcome row"
           description: "The sampled one-hour completeness report has stayed above 1% for 30 minutes (ADR 0022). Unknown includes responses still in flight past the five-minute settle window, crashes, and audit queue drops. Run `admin ledger outcomes` to see the breakdown before treating it as loss."
 
+      - alert: OutcomeUnjoinableCalls
+        # Any unjoinable call is an evidence defect: the ledger row has no
+        # request id, so no outcome can ever be matched to it. The CLI exits
+        # non-zero on the same condition.
+        expr: max by () (gateway_ledger_outcome_unjoinable_calls) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ledger calls cannot be joined to an outcome"
+          description: "A call was admitted without a request id, so its outcome can never be joined. This is a code-path defect, not queue loss: check the request-id middleware and the ledger writer (ADR 0022)."
+
       - alert: DataAuditShutdownTimeout
         expr: increase(gateway_data_audit_shutdown_timeouts_total[10m]) > 0
         for: 1m

@@ -67,6 +67,9 @@ pub(crate) const ADMIN_QUERY_DURATION_SECONDS: &str = "gateway_admin_query_durat
 pub(crate) const LEDGER_OUTCOME_SETTLED: &str = "gateway_ledger_outcome_settled_requests";
 pub(crate) const LEDGER_OUTCOME_UNKNOWN: &str = "gateway_ledger_outcome_unknown_requests";
 pub(crate) const LEDGER_OUTCOME_UNKNOWN_RATIO: &str = "gateway_ledger_outcome_unknown_ratio";
+/// Ledger calls with no request id. They can never be joined to an outcome, so
+/// any non-zero value is an evidence defect, not a measurement.
+pub(crate) const LEDGER_OUTCOME_UNJOINABLE: &str = "gateway_ledger_outcome_unjoinable_calls";
 
 /// 1 when this replica writes per-call data-audit rows. With audit off the
 /// completeness gauges are not published at all, so an alert cannot fire on a
@@ -117,6 +120,7 @@ pub(crate) const ALL: &[&str] = &[
     LEDGER_OUTCOME_SETTLED,
     LEDGER_OUTCOME_UNKNOWN,
     LEDGER_OUTCOME_UNKNOWN_RATIO,
+    LEDGER_OUTCOME_UNJOINABLE,
     DATA_AUDIT_ENABLED,
 ];
 
