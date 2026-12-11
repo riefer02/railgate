@@ -79,3 +79,57 @@ tests:
             exp_annotations:
               summary: "Runtime database pool is nearly exhausted"
               description: "More than 90% of the pool has been in use for 5 minutes. Check slow statements before raising RUNTIME_DB_MAX_CONNECTIONS."
+
+  - interval: 1m
+    input_series:
+      - series: 'gateway_data_audit_events_total{instance="gateway-a"}'
+        values: '0+1000x40'
+      - series: 'gateway_data_audit_dropped_total{reason="full",instance="gateway-a"}'
+        values: '0+2x40'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: DataAuditLossBudget
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: DataAuditLossBudget
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Data-plane audit loss exceeds its budget"
+              description: "More than 0.1% of routed calls lost their audit row over six hours (ADR 0021). The outcome is unknown, not successful. Check Postgres, the audit queue, and the batch size."
+
+  - interval: 1m
+    input_series:
+      - series: 'gateway_data_audit_dropped_total{reason="closed",instance="gateway-a"}'
+        values: '0 0 0 1 2 3'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DataAuditWriterClosed
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: DataAuditWriterClosed
+        exp_alerts:
+          - exp_labels:
+              reason: closed
+              instance: gateway-a
+              severity: critical
+            exp_annotations:
+              summary: "The data audit writer stopped consuming"
+              description: "Events are being recorded with no writer alive. This is a shutdown-order or task-lifecycle defect, not backpressure."
+
+  - interval: 1m
+    input_series:
+      - series: 'gateway_data_audit_dropped_total{reason="full",instance="gateway-a"}'
+        values: '0 0 1 2 3'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DataAuditDropped
+        exp_alerts:
+          - exp_labels:
+              reason: full
+              instance: gateway-a
+              severity: warning
+            exp_annotations:
+              summary: "Data-plane audit is dropping events"
+              description: "The bounded queue is full (full). Increase capacity or reduce traffic; the outcome of those calls is unknown, not successful."

@@ -840,6 +840,41 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_written_event_is_counted_for_the_loss_budget() {
+        let Some(pool) = crate::testing::pg_pool().await else {
+            eprintln!("skipping: DATABASE_URL is not set");
+            return;
+        };
+        let tenant = crate::testing::unique("audit-written");
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        // A current-thread runtime keeps the local recorder on the thread the
+        // insert runs on; this is the denominator of the ADR 0021 ratio.
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
+        let mut event = event();
+        event.tenant_id = tenant.clone();
+        insert(&pool, &[event])
+            .await
+            .expect("insert audit row");
+
+        let rendered = handle.render();
+        assert!(
+            rendered.contains(&format!(
+                "{} 1",
+                crate::metric_names::DATA_AUDIT_EVENTS_TOTAL
+            )),
+            "a stored row must count toward the denominator: {rendered}"
+        );
+
+        sqlx::query("DELETE FROM data_audit_events WHERE tenant_id = $1")
+            .bind(&tenant)
+            .execute(&pool)
+            .await
+            .expect("clean fixture");
+    }
+
     #[tokio::test]
     async fn an_invalid_event_does_not_discard_its_batch_neighbors() {
         let Some(pool) = crate::testing::pg_pool().await else {

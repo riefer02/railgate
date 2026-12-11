@@ -132,7 +132,8 @@ caller identity comes from `ConnectInfo`, not forwarding headers.
 - Rate limits, retry budgets, breakers, bulkheads: per replica by design.
 - Control-plane audit: append-only hash chain in Postgres, fed by a durable
   outbox in the same transaction as the mutation.
-- Data-plane audit: bounded per-replica queue, batched, may drop with a metric.
+- Data-plane audit: bounded per-replica queue, batched, may drop with a metric; the
+  written and dropped counters measure the ADR 0021 loss budget.
 - Call ledger: shared Postgres, synchronous, fail-closed, whole-run retention.
 
 ### Runtime job

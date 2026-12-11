@@ -222,16 +222,19 @@ groups:
           description: "Check Postgres health and the data_audit_events table."
 
       - alert: DataAuditLossBudget
+        # Every term has a zero fallback: a counter that was never incremented
+        # may have no series, and arithmetic with an empty vector is empty.
         expr: |
           (
-            sum(increase(gateway_data_audit_dropped_total[6h]))
-            + sum(increase(gateway_data_audit_write_failures_total[6h]))
+            (sum(increase(gateway_data_audit_dropped_total[6h])) or vector(0))
+            +
+            (sum(increase(gateway_data_audit_write_failures_total[6h])) or vector(0))
           )
           /
           clamp_min(
-            sum(increase(gateway_data_audit_events_total[6h]))
-            + sum(increase(gateway_data_audit_dropped_total[6h]))
-            + sum(increase(gateway_data_audit_write_failures_total[6h])),
+            (sum(increase(gateway_data_audit_events_total[6h])) or vector(0))
+            + (sum(increase(gateway_data_audit_dropped_total[6h])) or vector(0))
+            + (sum(increase(gateway_data_audit_write_failures_total[6h])) or vector(0)),
             1
           )
           > 0.001
