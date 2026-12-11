@@ -223,6 +223,9 @@ clock skew, and the tenant/customer/parent claim names are configuration.
 
 #### Runtime capabilities and limits
 
+Slots, connection budget, tenant limits, and provider quota in one place:
+[the runtime capacity model](docs/runtime-capacity.md).
+
 - **Asynchronous execution.** Runtime replicas share a durable queue with per-tenant
   admission and running limits, fenced leases, timeouts, and checkpoint recovery. The
   queue smoke test checks backpressure and progress for another tenant. Queue-driven

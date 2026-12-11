@@ -760,7 +760,9 @@ timeout logs `drain timed out; exiting with connections still open` and exits 0.
 ## Runtime
 
 The agent runtime (`runtime/`) is a separate service with its own database and metrics.
-It validates tokens itself against the IdP's JWKS. Its API is exposed on its own
+It validates tokens itself against the IdP's JWKS. The arithmetic for slots,
+connections, tenants, and provider quota is in the
+[capacity model](runtime-capacity.md). Its API is exposed on its own
 listener; the gateway can proxy it as a configured `/agent` upstream route with OAuth
 exchange. The gateway does not interpret job state.
 
