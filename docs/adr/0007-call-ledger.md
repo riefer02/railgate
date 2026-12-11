@@ -74,11 +74,12 @@ included. Release builds, real storage, and a networked database will differ;
 measure the deployment before choosing a timeout budget.
 
 The write path reads the run head and its tool membership in one statement and
-inserts `run_state` only when the run is absent, so a later call touches four
-statements rather than six. On the same host with `synchronous_commit=off`, p50
-fell from 0.66–0.75 ms to 0.53–0.57 ms; a durable write is still dominated by
-the commit. The remaining statements are the guarded `UPDATE`, the ledger
-insert, and (only for a first-seen tool) the membership insert.
+inserts `run_state` only when the run is absent, so a later call touches three
+statements — four when it adds a tool — rather than five, or six when it adds a
+tool. On the same host with `synchronous_commit=off`, p50 fell from 0.66–0.75 ms
+to 0.53–0.57 ms; a durable write is still dominated by the commit. The remaining
+statements are the guarded `UPDATE`, the ledger insert, and (only for a
+first-seen tool) the membership insert.
 
 The ledger also bounds its wait for a pooled connection at
 `DB_LEDGER_ACQUIRE_TIMEOUT_MS` (default 250 ms). A saturated pool therefore

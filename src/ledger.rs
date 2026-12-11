@@ -415,7 +415,7 @@ async fn load_run(
 
 /// Loads the run, creating `run_state` only when it is actually absent. The
 /// first call of a run pays the insert; every later call reads one row.
-async fn ensure_run(
+async fn load_or_create_run(
     transaction: &mut sqlx::Transaction<'_, Postgres>,
     run: &RunKey,
 ) -> Result<Option<RunSnapshot>, sqlx::Error> {
@@ -443,8 +443,9 @@ async fn ensure_run(
     load_run(transaction, run).await
 }
 
-/// One optimistic attempt. `Ok(None)` means another writer advanced the run
-/// first; the caller retries with fresh counters.
+/// One optimistic attempt. `Ok(None)` means the run moved under us — another
+/// writer advanced the sequence, or whole-run retention removed it — so the
+/// caller retries with a fresh read.
 async fn try_record(
     pool: &PgPool,
     policy: &SequencePolicy,
@@ -462,7 +463,7 @@ async fn try_record(
     };
     let mut transaction = connection.begin().await?;
 
-    let Some(snapshot) = ensure_run(&mut transaction, &context.run).await? else {
+    let Some(snapshot) = load_or_create_run(&mut transaction, &context.run).await? else {
         // The row vanished between the insert and the read, which only a
         // concurrent whole-run retention can cause. Retry with a fresh read.
         transaction.rollback().await?;

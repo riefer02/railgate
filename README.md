@@ -54,7 +54,9 @@ The guarantees are structural where they can be:
   snapshot while the cache can still serve. Requests that opt into sequence accounting
   write their per-run ledger synchronously and fail closed if the write fails.
 - **Gateway request failures carry the request id.** Route audit events record the decision, available
-  caller identity, and configured claims. The bounded audit queue can drop events. A
+  caller identity, and configured claims. The bounded audit queue can drop events under
+  load; the loss is measured against a 0.1% budget, and a missing row means the outcome is
+  unknown, not successful ([ADR 0021](docs/adr/0021-call-outcomes-and-audit-loss.md)). A
   JSON-RPC batch produces one data audit event naming its first tool. The opt-in call
   ledger writes one row per `tools/call` and denies the call if that write fails.
 - **Header hygiene in both directions.** Hop-by-hop, `Connection`-named, forwarded,
@@ -406,10 +408,13 @@ api-gateway admin audit data --limit 20
 Each row carries the tenant, OIDC subject, assistant client, MCP method, tool, decision,
 status, latency, request id, and token id. Payloads, tokens, and verifier material never
 appear. Writes go through a bounded queue and a batched insert; a full queue increments
-`gateway_data_audit_dropped_total`. The writer isolates rejected rows within a bounded
-number of inserts so valid rows from the batch can survive a constraint error.
-Unresolved writes count toward `gateway_data_audit_write_failures_total`. The audit row
-is per request (a batch names its first tool) and is recorded when the response body completes.
+`gateway_data_audit_dropped_total{reason="full"}`. The writer isolates rejected rows
+within a bounded number of inserts so valid rows from the batch can survive a constraint
+error. Unresolved writes count toward `gateway_data_audit_write_failures_total`, and rows
+written count toward `gateway_data_audit_events_total`; together they measure the 0.1%
+six-hour loss budget ([ADR 0021](docs/adr/0021-call-outcomes-and-audit-loss.md)). The
+audit row is per request (a batch names its first tool) and is recorded when the response
+body completes.
 For a long-lived SSE stream that is the disconnect time, and `latency_ms` is the stream
 lifetime; `detail.incomplete` means the body was not fully delivered. The opt-in call
 ledger below is per `tools/call`.
@@ -627,7 +632,8 @@ mandatory in production.
 | `gateway_ledger_chain_breaks_total` | — |
 | `gateway_upstream_saturated_total` | `upstream` |
 | `gateway_upstream_auth_failures_total` | `reason` |
-| `gateway_data_audit_dropped_total` | — |
+| `gateway_data_audit_events_total` | — |
+| `gateway_data_audit_dropped_total` | `reason` (`full`, `closed`) |
 | `gateway_data_audit_write_failures_total` | — |
 
 This is a selection; the full set and its alert rules live in
@@ -843,7 +849,8 @@ Known gaps, stated plainly: rate limits, retry budgets, and breakers are per rep
 (`RATE_LIMIT_REPLICAS` approximates a static fleet, but uneven load or an autoscaler
 moves the divisor); unknown-length request bodies are buffered up to the limit instead
 of streamed; TLS terminates at the edge; data-plane audit drops under sustained
-overload by design.
+overload by design, with a measured 0.1% loss budget and an alert
+([ADR 0021](docs/adr/0021-call-outcomes-and-audit-loss.md)).
 
 ## Enterprise AI connectors (MCP)
 
@@ -898,7 +905,9 @@ stateless-only.
   upstream. The inbound token is never forwarded to another audience.
 - **Per-call audit.** Tenant, subject, assistant, tool, decision, status, latency,
   request id, and token id go to a bounded queue and a batched insert. A full queue
-  drops and increments a metric rather than adding latency.
+  drops and increments `gateway_data_audit_dropped_total` rather than adding latency;
+  the written and dropped counters measure the 0.1% loss budget, and a missing row means
+  the outcome is unknown, not successful ([ADR 0021](docs/adr/0021-call-outcomes-and-audit-loss.md)).
 - **Attribution beyond the subject.** `AUDIT_CLAIMS` names token claims — `project_id`,
   `agent_id`, anything signed by the IdP — and their values are recorded in the
   per-call audit's `detail`, which the audit reader returns. A caller may also send

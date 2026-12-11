@@ -384,7 +384,7 @@ impl SystemHealth {
             self.routes_check(),
             self.authentication_check(&metrics),
             self.upstreams_check(&metrics, &unhealthy_upstreams, inventory.as_ref()),
-            self.governance_check(&metrics),
+            Self::governance_check(&metrics),
             traffic_check(&traffic),
             self.runtime_check(runtime.as_ref()),
         ];
@@ -719,10 +719,20 @@ impl SystemHealth {
         }
     }
 
-    fn governance_check(&self, metrics: &MetricsSnapshot) -> Check {
+    fn governance_check(metrics: &MetricsSnapshot) -> Check {
         let chain_breaks = metrics.total(metric_names::LEDGER_CHAIN_BREAKS_TOTAL);
         let ledger_write_failures = metrics.total(metric_names::LEDGER_WRITE_FAILURES_TOTAL);
-        let audit_dropped = metrics.total(metric_names::DATA_AUDIT_DROPPED_TOTAL);
+        // Backpressure is a loss-budget event, not a stopped writer. The two
+        // reasons have different alerts (ADR 0021), so the dashboard must not
+        // collapse them into one verdict.
+        let audit_dropped_full =
+            metrics.total_matching(metric_names::DATA_AUDIT_DROPPED_TOTAL, "reason", |reason| {
+                reason == "full"
+            });
+        let audit_dropped_closed =
+            metrics.total_matching(metric_names::DATA_AUDIT_DROPPED_TOTAL, "reason", |reason| {
+                reason == "closed"
+            });
         let audit_write_failures = metrics.total(metric_names::DATA_AUDIT_WRITE_FAILURES_TOTAL);
         let admin_audit_write_failures =
             metrics.total(metric_names::ADMIN_AUDIT_WRITE_FAILURES_TOTAL);
@@ -735,10 +745,12 @@ impl SystemHealth {
 
         let critical = chain_breaks > 0.0
             || ledger_write_failures > 0.0
-            || audit_dropped > 0.0
-            || audit_write_failures > 0.0
+            || audit_dropped_closed > 0.0
             || outbox_dead_lettered > 0.0;
-        let degraded = outbox_pending > 100.0 || admin_audit_write_failures > 0.0;
+        let degraded = outbox_pending > 100.0
+            || admin_audit_write_failures > 0.0
+            || audit_write_failures > 0.0
+            || audit_dropped_full > 0.0;
 
         let (status, summary) = if critical {
             (
@@ -766,11 +778,16 @@ impl SystemHealth {
                     ledger_write_failures,
                     Status::Critical,
                 ),
-                fact_flag("Audit events dropped", audit_dropped, Status::Critical),
+                fact_flag("Audit queue drops", audit_dropped_full, Status::Degraded),
+                fact_flag(
+                    "Audit writer stopped",
+                    audit_dropped_closed,
+                    Status::Critical,
+                ),
                 fact_flag(
                     "Audit write failures",
                     audit_write_failures,
-                    Status::Critical,
+                    Status::Degraded,
                 ),
                 fact_flag(
                     "Admin audit write failures",
@@ -1244,6 +1261,30 @@ mod tests {
         crate::admin::ts_bindings::assert_current(&directory, |config| {
             crate::admin::ts_bindings::export_all::<Snapshot>(config)
         });
+    }
+
+    #[test]
+    fn audit_backpressure_degrades_but_a_stopped_writer_is_critical() {
+        let full = MetricsSnapshot::parse(
+            "gateway_data_audit_dropped_total{reason=\"full\"} 4\n\
+             gateway_data_audit_events_total 996\n",
+        );
+        let check = SystemHealth::governance_check(&full);
+        assert_eq!(check.status, Status::Degraded, "{}", check.summary);
+
+        let write_failures = MetricsSnapshot::parse(
+            "gateway_data_audit_write_failures_total 2\n\
+             gateway_data_audit_events_total 998\n",
+        );
+        let check = SystemHealth::governance_check(&write_failures);
+        assert_eq!(check.status, Status::Degraded, "{}", check.summary);
+
+        let closed = MetricsSnapshot::parse(
+            "gateway_data_audit_dropped_total{reason=\"closed\"} 1\n\
+             gateway_data_audit_events_total 999\n",
+        );
+        let check = SystemHealth::governance_check(&closed);
+        assert_eq!(check.status, Status::Critical, "{}", check.summary);
     }
 
     #[test]

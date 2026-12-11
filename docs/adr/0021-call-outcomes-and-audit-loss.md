@@ -43,8 +43,9 @@ State the contract instead:
 - **Outcomes are operational evidence with a loss budget.** A missing audit row
   means the outcome is *unknown*, not that the call succeeded. This is the
   sentence operators must apply during an incident.
-- **The loss is measured, not implied.** Every event is counted once, on one
-  side of the boundary:
+- **The loss is measured, not implied.** Every event that reaches the sink is
+  counted once, on one side of the boundary, unless the process dies with it in
+  flight:
   - `gateway_data_audit_events_total` — rows written to `data_audit_events`;
   - `gateway_data_audit_dropped_total{reason}` — events that did not enter the
     queue, split into `full` (backpressure) and `closed` (the writer task is
@@ -55,9 +56,12 @@ State the contract instead:
   The loss ratio is
   `(dropped + write_failures) / (written + dropped + write_failures)`, so a
   failed insert is in the same budget even though the event had already left the
-  queue.
+  queue. Events still queued when a process is killed, or lost when a shutdown
+  drain times out, are outside the ratio: the counters die with the process, and
+  `gateway_data_audit_shutdown_timeouts_total` is a separate alert. That is a
+  known blind spot, not a claim that the budget covers a crash.
 
-- **The budget is explicit.** At most 0.1% of routed calls may lose their audit
+- **The budget is explicit.** At most 0.1% of routed requests may lose their audit
   row over six hours, and any `reason="closed"` drop is a bug. The default queue
   is 1,024 events with a 100-row batch; a 10k-call/s site absorbs roughly a
   tenth of a second of writer stall before dropping, which is the intended
@@ -75,7 +79,7 @@ change. Per-call data is a different volume class.
 | Alternative | Why not |
 |---|---|
 | **Synchronous audit insert per request** | Puts Postgres on every route's path, doubles the write for opted-in routes (which already write the ledger), and turns a database blip into a latency spike for callers who did not ask for that trade. |
-| **Durable audit outbox** | Moves the same queue into a table. The writer can still fall behind; the table then grows without bound, and a second drain lifecycle and dead-letter path come with it. It buys durability at the cost of a new unbounded store for data whose whole purpose is to avoid the request path. |
+| **Durable audit outbox** | Moves the same queue into a table. The writer can still fall behind; the backlog then grows without bound, and a second drain lifecycle and dead-letter path come with it. It buys durability at the cost of a new store sized for per-call data whose whole purpose is to avoid the request path. |
 | **Write the outcome into the ledger row** | The row is already chained and hashed before dispatch. Updating it would break the chain; a second chained outcome row per call changes the one-row-per-call accounting and doubles the synchronous writes. |
 | **Retry a dropped event in-process** | There is nowhere to put it: the queue is full, which is why it was dropped. A retry loop would block the request path or duplicate the same pressure. |
 | **No metric, "best effort" in the docs** | Hides the loss. An SLO needs a numerator and a denominator. |
@@ -93,7 +97,7 @@ change. Per-call data is a different volume class.
   design, not a switch, and it would be opt-in for the same reason the ledger
   is.
 - The same reasoning applies to the runtime: job lifecycle evidence is durable
-  and chained; operational metrics are not.
+  and can be sealed into a signed archive; operational metrics are not.
 
 ## Revisit when
 
