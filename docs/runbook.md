@@ -599,6 +599,57 @@ archive so a restored job's uncertain action can be reconciled. Record elapsed
 recovery time and the most recent recovered transaction for each database.
 [Ledger prune commands](ledger-anchors.md#prune-a-run)
 
+### Rehearse runtime retention and restore
+
+`just rehearse-runtime-restore` runs the operator path with the runtime's own
+retention task: it seeds four expired terminal jobs, one recent terminal job,
+and one running job with a live lease, lets retention prune, takes a logical
+backup, restores it into a fresh PostgreSQL cluster, and verifies the result.
+It prints one `PASS` line per assertion and ends with
+`drill ok: retention pruned 4 expired jobs, ...`.
+
+Run it before relying on the retention procedure, and again after a schema or
+retention change. The drill uses disposable containers and removes them on exit.
+
+The equivalent operator commands against a deployment copy are below. Use the
+server-major `pg_dump`; a mismatched client fails with a version error.
+
+```bash
+# 1. Prune: retention is automatic. On a copy, run the runtime with
+#    RUNTIME_JOB_RETENTION_DAYS=30 and RUNTIME_RETENTION_INTERVAL_MS=500 until
+#    the log reports "pruned terminal jobs", or verify the scheduled run's counts.
+# 2. Back up:
+pg_dump --dbname=service=runtime-source --format=custom --file="$BACKUP_DIR/runtime.dump"
+# 3. Restore into an empty database, then rebase the feed's transaction IDs:
+pg_restore --dbname=service=runtime-drill --exit-on-error --single-transaction \
+  --no-owner --no-privileges "$BACKUP_DIR/runtime.dump"
+psql --dbname=service=runtime-drill -X -v ON_ERROR_STOP=1 \
+  -f scripts/rebase-runtime-approval-feed.sql
+# 4. Verify counts and the derived counter:
+psql --dbname=service=runtime-drill -X -c \
+  "SELECT state, count(*) FROM jobs GROUP BY state ORDER BY state"
+psql --dbname=service=runtime-drill -X -c \
+  "SELECT tenant_id, running FROM tenant_running ORDER BY tenant_id"
+```
+
+| Check | Expected result |
+|---|---|
+| Expired terminal jobs after retention | Removed; their evidence rows cascade with the job |
+| Recent terminal and live running jobs | Retained |
+| `tenant_running` after restore | Same per-tenant totals as the source |
+| `_sqlx_migrations` | Same count as the source; the restored binary applies nothing |
+| A missing `tenant_running` row | Recreated at startup; the log says `repaired tenant running counters at startup` |
+| Restored evidence | Same event IDs and count as the source |
+
+Last rehearsal: 2026-12-11, `api-runtime 0.2.1`. The drill seeded 6 jobs and 6
+evidence rows, retention removed the 4 expired jobs, the dump restored 2 jobs
+and 2 evidence rows into a fresh cluster, and startup repaired a deleted
+`drill-live` counter from 0 to 1.
+
+Approvals and the approval feed are covered by `just test-runtime-restore`
+(fixtures) and the chaos smoke's job-retention scenario. Run them alongside this
+drill before relying on the whole retention path.
+
 To replay retained job lifecycle events without using stdout, grant a private
 export role `SELECT` on `job_lifecycle_evidence` and run:
 

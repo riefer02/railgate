@@ -133,6 +133,11 @@ test-migrations-runtime:
 test-runtime-restore:
     bash scripts/check-runtime-restore.sh
 
+# Rehearse runtime retention, a logical backup, and a restore into a fresh
+# cluster, including the derived tenant-counter repair.
+rehearse-runtime-restore:
+    bash scripts/rehearse-runtime-retention-restore.sh
+
 # Exercise the real note tool across a killed worker and restored runtime database.
 test-record-note-recovery:
     cargo build --manifest-path runtime/Cargo.toml --bins --features mock-idp --locked

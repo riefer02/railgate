@@ -1032,6 +1032,7 @@ direction.
 | `just mcp-route` | Registers `/mcp` with a `search_tickets` allow-list |
 | `just db-up` / `just db-up-runtime` / `just db-down` / `just db-logs` | Local Postgres; `db-up-runtime` creates the runtime's separate database |
 | `just db-clean-runtime` | Drops `runtime_test_*` schemas an interrupted database test run left behind |
+| `just rehearse-runtime-restore` | Runs runtime retention, restores a logical backup into a fresh cluster, and verifies jobs, evidence, and derived tenant counters |
 | `just docker-prune` | Reclaims dangling images and the shared build cache left by throwaway stacks; named volumes, including local Postgres, are untouched |
 
 Every browser page is TypeScript in `web/src`, compiled to a checked-in IIFE: the system
