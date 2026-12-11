@@ -896,6 +896,7 @@ mod tests {
         the_tenant_counter_follows_running_transitions,
         reconcile_slots_repairs_a_stale_counter,
         a_restored_job_without_a_counter_row_is_repaired,
+        a_claim_walks_past_a_contended_tenant,
         ops_summary_counts_current_state_and_saturation,
     );
 
@@ -1118,6 +1119,40 @@ mod tests {
                 .unwrap()
                 .is_some(),
             "the reconcile makes the restored tenant claimable"
+        );
+    }
+
+    async fn a_claim_walks_past_a_contended_tenant(pool: PgPool) {
+        // Eight tenants with work and as many concurrent claims. Each claim
+        // should find a tenant it can lock; with a single candidate they would
+        // all race for the same tenant and seven would come back empty.
+        let store = PgJobStore::new(pool.clone());
+        for tenant in 0..8 {
+            for _ in 0..5 {
+                store
+                    .create(new_job(&format!("spread-{tenant}")))
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let claims = (0..8).map(|index| {
+            let replica = PgJobStore::new(pool.clone());
+            async move {
+                replica
+                    .claim_next(&format!("spread-worker-{index}"), Duration::from_secs(60))
+                    .await
+                    .unwrap()
+            }
+        });
+        let claimed = futures_util::future::join_all(claims)
+            .await
+            .into_iter()
+            .filter(Option::is_some)
+            .count();
+        assert_eq!(
+            claimed, 8,
+            "the candidate window must spread eight claims across eight tenants"
         );
     }
 
@@ -2680,12 +2715,22 @@ mod tests {
             .expect("claim")
             .expect("queued job");
         assert_eq!(claimed.id, job.id);
+        assert_eq!(
+            tenant_running_count(&pool, &tenant).await,
+            1,
+            "a claim occupies one slot"
+        );
 
         let requeued = store
             .requeue_expired()
             .await
             .expect("requeue");
         assert_eq!(requeued, 1);
+        assert_eq!(
+            tenant_running_count(&pool, &tenant).await,
+            0,
+            "a bulk lease requeue must release the slot"
+        );
 
         let reclaimed = store
             .claim_next("worker-2", std::time::Duration::from_secs(30))

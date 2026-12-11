@@ -119,7 +119,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match jobs.reconcile_slots().await {
         Ok(0) => {}
         Ok(repaired) => tracing::info!(repaired, "repaired tenant running counters at startup"),
-        Err(error) => tracing::warn!(%error, "could not reconcile tenant running counters"),
+        // Not fatal: the store answered, so the process can serve. But a
+        // restored table that stays empty makes every tenant look idle, so the
+        // first sweep retries rather than waiting five minutes.
+        Err(error) => tracing::error!(%error, "could not reconcile tenant running counters"),
     }
     let approval_feed = Arc::new(store::approval_feed::PgApprovalFeed::new(pool.clone()));
     let approvals_concrete = Arc::new(store::PgApprovalStore::with_tenant_job_limit(

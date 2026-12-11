@@ -53,7 +53,7 @@ and `synchronous_commit=off` shows how much of the figure is fsync.
 
 | Deployment | Slots | Connections | Binding constraint |
 |---|---:|---:|---|
-| One org, one replica, concurrency 8 | 8 | 8 × pool 6 | provider or tenant running limit |
+| One org, one replica, concurrency 8 | 8 | 1 × 6 = 6 | provider or tenant running limit |
 | One org, 2 replicas × 32 | 64 | 2 × 8 = 16 | provider rate limits |
 | One org, 8 replicas × 64 | 512 | 8 × 8 = 64 | provider, then queue admission |
 | 16 tenants, 4 replicas × 16 | 64 | 4 × 4 = 16 | per-tenant running limit |

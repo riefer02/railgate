@@ -63,9 +63,9 @@ worst-case queueing at eight slots per connection.
 Renewals are the risk this rule accepts. A worker renews at a third of its
 lease, and `acquire_timeout` is five seconds; if a slow query held every pooled
 connection for longer than that, a renewal would fail and the lease would
-eventually be requeued. The existing `runtime_leases_lost_total` and
-`runtime_claim_seconds` signals catch that shape, and the eight-to-one bound
-leaves ample headroom at the measured statement latency.
+eventually be requeued. `runtime_leases_lost_total`, `runtime_claim_seconds`, and the
+`runtime_db_pool_in_use / runtime_db_pool_size` ratio catch that shape, and the
+eight-to-one bound leaves ample headroom at the measured statement latency.
 
 ## Consequences
 

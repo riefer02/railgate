@@ -99,6 +99,9 @@ fn parse(args: &[String]) -> Result<BenchConfig, Box<dyn std::error::Error>> {
 }
 
 fn guard(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("APP_ENV").is_ok_and(|environment| environment == "production") {
+        return Err("refusing to truncate: APP_ENV is production".into());
+    }
     let name = url
         .rsplit('/')
         .next()

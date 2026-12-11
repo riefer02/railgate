@@ -46,7 +46,6 @@ Before is the CTE-based claim; after is the counter-based claim described below.
 
 | Scenario (workers / tenants / queued / limit) | p50 before | p50 after | p99 before | p99 after |
 |---|---:|---:|---:|---:|
-| 1 / 1 / 20k / 1000 | 2.07 ms | 1.96 ms | 7.14 ms | 5.18 ms |
 | 64 / 1 / 20k / 1000 | 2.07 ms | 1.96 ms | 7.14 ms | 5.18 ms |
 | 8 / 16 / 16k / 1000 | 0.95 ms | 1.03 ms | 6.27 ms | 7.18 ms |
 | 64 / 16 / 16k / 1000 | 1.99 ms | 2.16 ms | 6.75 ms | 5.25 ms |
@@ -118,8 +117,9 @@ rows by default), not by the backlog.
 The window of eight is what keeps a fleet busy. With one candidate, every idle
 worker races for the same tenant and all but one lose; with eight, the winners
 are spread across tenants. It costs at most eight index probes per claim and
-keeps per-tenant FIFO; cross-tenant ordering can move a job by up to eight
-positions, which the queue-age SLO does not distinguish.
+keeps per-tenant FIFO. A job in the ninth-oldest eligible tenant waits until one
+of the eight is claimed, a bounded cross-tenant reordering that the queue-age
+SLO does not distinguish.
 
 ### A blocking counter lock was measured and rejected
 

@@ -1251,7 +1251,9 @@ pub async fn run_lease_sweep(
         }
 
         sweeps = sweeps.wrapping_add(1);
-        if sweeps.is_multiple_of(reconcile_every) {
+        // The first sweep is the retry after a failed startup reconcile: until
+        // it succeeds, a restored tenant is invisible to every claim.
+        if sweeps <= 1 || sweeps.is_multiple_of(reconcile_every) {
             match store.reconcile_slots().await {
                 Ok(0) => {}
                 Ok(repaired) => tracing::info!(repaired, "repaired tenant running counters"),
