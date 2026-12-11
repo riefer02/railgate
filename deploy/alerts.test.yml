@@ -136,3 +136,39 @@ tests:
             exp_annotations:
               summary: "Data-plane audit is dropping events"
               description: "The bounded queue is full. Increase capacity or reduce traffic; the outcome of those calls is unknown, not successful."
+
+  - interval: 1m
+    input_series:
+      # Two replicas report the same global report; b is the unhealthy one.
+      # The rule must keep the highest ratio and drop the instance label.
+      - series: 'gateway_ledger_outcome_unknown_ratio{instance="gateway-a"}'
+        values: '0.005x45'
+      - series: 'gateway_ledger_outcome_unknown_ratio{instance="gateway-b"}'
+        values: '0.02x45'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OutcomeCompletenessBudget
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: OutcomeCompletenessBudget
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Admitted requests are missing their outcome row"
+              description: "The sampled one-hour completeness report has stayed above 1% for 30 minutes (ADR 0022). Unknown includes responses still in flight past the five-minute settle window, crashes, and audit queue drops. Run `admin ledger outcomes` to see the breakdown before treating it as loss."
+
+  - interval: 1m
+    input_series:
+      # Identical global values must not add up: three replicas at 0.5% are one
+      # fleet ratio of 0.5%, below the 1% budget. `sum` would page here.
+      - series: 'gateway_ledger_outcome_unknown_ratio{instance="gateway-a"}'
+        values: '0.005x45'
+      - series: 'gateway_ledger_outcome_unknown_ratio{instance="gateway-b"}'
+        values: '0.005x45'
+      - series: 'gateway_ledger_outcome_unknown_ratio{instance="gateway-c"}'
+        values: '0.005x45'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: OutcomeCompletenessBudget
+        exp_alerts: []

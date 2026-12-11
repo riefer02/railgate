@@ -60,6 +60,19 @@ pub(crate) const AUDIT_OUTBOX_DEAD_LETTERED: &str = "gateway_audit_outbox_dead_l
 /// this is how that condition is measured instead of assumed.
 pub(crate) const ADMIN_QUERY_DURATION_SECONDS: &str = "gateway_admin_query_duration_seconds";
 
+/// A sampled snapshot of the ledger-to-audit join (ADR 0022). Every replica
+/// reports the same global numbers, so alert rules aggregate with `max by ()`.
+/// The ratio is the alert source: no division in PromQL, and no NaN when a
+/// deployment has no settled requests.
+pub(crate) const LEDGER_OUTCOME_SETTLED: &str = "gateway_ledger_outcome_settled_requests";
+pub(crate) const LEDGER_OUTCOME_UNKNOWN: &str = "gateway_ledger_outcome_unknown_requests";
+pub(crate) const LEDGER_OUTCOME_UNKNOWN_RATIO: &str = "gateway_ledger_outcome_unknown_ratio";
+
+/// 1 when this replica writes per-call data-audit rows. With audit off the
+/// completeness gauges are not published at all, so an alert cannot fire on a
+/// measurement the deployment opted out of.
+pub(crate) const DATA_AUDIT_ENABLED: &str = "gateway_data_audit_enabled";
+
 /// Every name above. The alert-rule test walks this; it is not used at runtime.
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
@@ -101,6 +114,10 @@ pub(crate) const ALL: &[&str] = &[
     AUDIT_OUTBOX_DEAD_LETTERED_TOTAL,
     AUDIT_OUTBOX_DEAD_LETTERED,
     ADMIN_QUERY_DURATION_SECONDS,
+    LEDGER_OUTCOME_SETTLED,
+    LEDGER_OUTCOME_UNKNOWN,
+    LEDGER_OUTCOME_UNKNOWN_RATIO,
+    DATA_AUDIT_ENABLED,
 ];
 
 #[cfg(test)]

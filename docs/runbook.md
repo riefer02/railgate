@@ -275,6 +275,15 @@ no request id. It is a per-request view: a batch is one outcome for several call
 Domain success is still the runtime's job state and evidence, not this report
 ([ADR 0022](adr/0022-outcome-completeness.md)).
 
+For a fleet view, each replica samples the same one-hour report every five
+minutes and exports `gateway_ledger_outcome_unknown_ratio` with the settled and
+unknown counts. `OutcomeCompletenessBudget` warns when the ratio stays above 1%
+for 30 minutes; unknown includes in-flight responses past the settle window,
+crashes, and queue drops, so run the report before treating it as loss. The
+gauges are global: aggregate with `max by ()`, never `sum`, because identical
+per-replica values must not add up. With `DATA_AUDIT_ENABLED=false` the
+completeness series do not exist and `gateway_data_audit_enabled` is `0`.
+
 Runtime approvals are not in the gateway database. Migration `0010_approvals` rejects
 updates, and every approval row references `jobs` with `ON DELETE CASCADE`. A terminal
 job is kept until both `RUNTIME_JOB_RETENTION_DAYS` and `RUNTIME_APPROVAL_RETENTION_DAYS`

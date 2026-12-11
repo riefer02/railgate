@@ -56,6 +56,30 @@ The join is per request, because the audit row is per request. A JSON-RPC
 batch is one outcome for several calls; per-call outcome evidence is the
 Step 3 design, not this report.
 
+## Fleet signal
+
+Added 2026-12-11. A per-replica dashboard card cannot answer a fleet question,
+so every replica samples the same one-hour report every five minutes and
+exports:
+
+- `gateway_ledger_outcome_settled_requests`
+- `gateway_ledger_outcome_unknown_requests`
+- `gateway_ledger_outcome_unknown_ratio`
+- `gateway_data_audit_enabled`
+
+`OutcomeCompletenessBudget` fires at a ratio above 1% for 30 minutes at warning
+severity. It uses the ratio directly, so there is no division and no `NaN` when
+a deployment has no settled requests. Every replica publishes the same global
+numbers, so the rule aggregates with `max by ()`: identical values must not add
+up, and a stale healthy replica must not dilute a real gap.
+
+With `DATA_AUDIT_ENABLED=false` the completeness series are absent by design;
+only the 0/1 switch is exported. An alert cannot page on a measurement the
+deployment opted out of. The sampler runs whether or not the admin listener is
+enabled, because an alert that silently never fires is worse than no alert.
+The dashboard keeps its own sixty-second cache; both read the same report
+shape.
+
 ## Consequences
 
 - An operator can now say "of 10,000 admitted requests, 9,997 have an outcome,
@@ -68,8 +92,9 @@ Step 3 design, not this report.
   a route setting; the second is a read-only report. Neither changes the
   request path.
 - The dashboard's governance card degrades when the report has an unknown or an
-  unjoinable call. The six-hour 0.1% alert from ADR 0021 remains the SLO; the
-  card is the local, one-replica view.
+  unjoinable call. The six-hour 0.1% alert from ADR 0021 remains the write-loss
+  SLO; the card is the local, one-replica view and
+  `OutcomeCompletenessBudget` is the fleet completeness signal.
 - Domain success is still the runtime's record. A gateway `200` with a
   JSON-RPC tool error is an edge success; the runtime job state and evidence
   answer whether the work was correct.
@@ -82,8 +107,9 @@ Step 3 design, not this report.
 - a contract requires **per-call, zero-loss** outcome evidence — then add the
   per-route outcome row (new ADR, migration, and an explicit `unrecorded`
   state), accepting the extra commit and the remaining crash window;
-- the one-hour dashboard query is too expensive at fleet scale — then move it
-  to a scheduled sampler and export a gauge, leaving the CLI and HTTP report
-  on demand;
+- the one-hour dashboard query is too expensive at fleet scale — the sampler
+  already exists for alerting; then let the dashboard read the sampler's last
+  sample instead of querying on demand, leaving the CLI and HTTP report on
+  demand;
 - batches need per-call success — then the audit row must either carry one
   status per call or the outcome row must be per call.

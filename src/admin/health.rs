@@ -206,6 +206,44 @@ const OUTCOME_TTL: Duration = Duration::from_secs(60);
 const OUTCOME_WINDOW: time::Duration = time::Duration::seconds(3_600);
 const OUTCOME_SETTLE: time::Duration = time::Duration::seconds(300);
 
+/// One completeness sample, published as gauges for the fleet.
+///
+/// This is separate from the dashboard's cached card on purpose: the series
+/// must exist even when the admin listener is disabled or nobody opens the
+/// page, because the alert is the fleet signal. A failed query leaves the last
+/// published value in place and logs; it never publishes zero, which would read
+/// as perfect.
+pub(crate) async fn sample_outcome_metrics(service: &AdminService, audit_enabled: bool) {
+    if !audit_enabled {
+        publish_outcome_metrics(false, None);
+        return;
+    }
+
+    match service
+        .outcome_completeness(None, OUTCOME_WINDOW, OUTCOME_SETTLE)
+        .await
+    {
+        Ok(report) => publish_outcome_metrics(true, Some(&report)),
+        Err(error) => tracing::warn!(%error, "outcome completeness sampler failed"),
+    }
+}
+
+/// Split from the query so the exported series can be asserted without a
+/// database.
+fn publish_outcome_metrics(enabled: bool, report: Option<&OutcomeCompleteness>) {
+    ::metrics::gauge!(metric_names::DATA_AUDIT_ENABLED).set(f64::from(u8::from(enabled)));
+
+    // With audit disabled the completeness series must not exist: an alert
+    // cannot tell "opted out" from "every outcome is lost".
+    let Some(report) = report.filter(|_| enabled) else {
+        return;
+    };
+
+    ::metrics::gauge!(metric_names::LEDGER_OUTCOME_SETTLED).set(report.settled_requests as f64);
+    ::metrics::gauge!(metric_names::LEDGER_OUTCOME_UNKNOWN).set(report.unknown_outcomes as f64);
+    ::metrics::gauge!(metric_names::LEDGER_OUTCOME_UNKNOWN_RATIO).set(report.unknown_ratio());
+}
+
 /// A small, process-local sample of the cumulative request and histogram
 /// counters. It exists so the dashboard can answer "what happened in the last
 /// five minutes?" without pretending a process-lifetime counter is current.
@@ -1691,5 +1729,64 @@ mod tests {
         assert_eq!(format_age(Duration::from_secs(3)), "3s ago");
         assert_eq!(format_age(Duration::from_secs(90)), "1m ago");
         assert_eq!(format_age(Duration::from_secs(7_200)), "2h ago");
+    }
+
+    #[test]
+    fn the_completeness_gauges_publish_the_ratio() {
+        let report = OutcomeCompleteness {
+            since: "2026-01-01T00:00:00Z".to_owned(),
+            until: "2026-01-01T01:00:00Z".to_owned(),
+            window_seconds: 3_600,
+            settle_seconds: 300,
+            settled_requests: 100,
+            pending_requests: 5,
+            known_outcomes: 98,
+            unknown_outcomes: 2,
+            unjoinable_calls: 0,
+        };
+
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        ::metrics::with_local_recorder(&recorder, || {
+            publish_outcome_metrics(true, Some(&report));
+        });
+        let rendered = handle.render();
+
+        assert!(rendered.contains(&format!(
+            "{} {:.2}",
+            metric_names::LEDGER_OUTCOME_UNKNOWN_RATIO,
+            report.unknown_ratio()
+        )));
+        assert!(rendered.contains(&format!("{} 100", metric_names::LEDGER_OUTCOME_SETTLED)));
+        assert!(rendered.contains(&format!("{} 2", metric_names::LEDGER_OUTCOME_UNKNOWN)));
+        assert!(rendered.contains(&format!("{} 1", metric_names::DATA_AUDIT_ENABLED)));
+    }
+
+    #[test]
+    fn disabling_audit_removes_the_completeness_series() {
+        let report = OutcomeCompleteness {
+            since: "2026-01-01T00:00:00Z".to_owned(),
+            until: "2026-01-01T01:00:00Z".to_owned(),
+            window_seconds: 3_600,
+            settle_seconds: 300,
+            settled_requests: 100,
+            pending_requests: 0,
+            known_outcomes: 0,
+            unknown_outcomes: 100,
+            unjoinable_calls: 0,
+        };
+
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        ::metrics::with_local_recorder(&recorder, || {
+            publish_outcome_metrics(false, Some(&report));
+        });
+        let rendered = handle.render();
+
+        assert!(
+            !rendered.contains(metric_names::LEDGER_OUTCOME_UNKNOWN_RATIO),
+            "an opted-out deployment must not page on a report it does not take"
+        );
+        assert!(rendered.contains(&format!("{} 0", metric_names::DATA_AUDIT_ENABLED)));
     }
 }
