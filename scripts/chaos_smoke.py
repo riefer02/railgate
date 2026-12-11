@@ -657,7 +657,13 @@ def full_smoke() -> int:
             status, body = http_raw(f"{GATEWAY}{path}", gateway_token)
             assert status == 404, (path, status, body[:200])
         status, body = http_raw(f"{RUNTIME_OPS}/dashboard", None)
-        assert status == 200 and "Runtime operations" in body, (status, body[:200])
+        assert status == 200, (status, body[:200])
+        # The page must load its script and expose the approval pane. Copy is
+        # not part of the contract; a title assertion broke on a rename.
+        assert '<script src="dashboard.js"' in body and 'id="pending"' in body, (
+            "the console must load its script and expose the approval pane",
+            body[:200],
+        )
         # The console fetches this from its own origin (the ops listener). It
         # is a separate router from the job API, so a missing mount shows up
         # here and not in the page title. The ops listener validates the
