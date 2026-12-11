@@ -136,8 +136,9 @@ caller identity comes from `ConnectInfo`, not forwarding headers.
   outbox in the same transaction as the mutation.
 - Data-plane audit: bounded per-replica queue, batched, may drop with a metric; the
   written and dropped counters measure the ADR 0021 loss budget. Outcome completeness is
-  a read-only ledger/audit join (ADR 0022), not a metrics series; the dashboard caches a
-  one-hour report for a minute and the CLI/HTTP expose it on demand.
+  a read-only ledger/audit join (ADR 0022): the dashboard caches a one-hour report for a
+  minute, the CLI/HTTP expose it on demand, and a five-minute sampler exports the unknown
+  ratio so fleet alerting does not depend on anyone opening the page.
 - Call ledger: shared Postgres, synchronous, fail-closed, whole-run retention.
 
 ### Runtime job

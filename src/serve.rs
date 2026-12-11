@@ -174,6 +174,7 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
             .is_some_and(|oauth| oauth.token_exchange.is_some()),
     ));
 
+    let outcome_task = spawn_outcome_sampler(Arc::clone(&admin), config.data_audit.enabled);
     let outbox_task = tokio::spawn(admin::audit::run_outbox(maintenance.clone()));
     let artifact_task = config
         .database
@@ -314,6 +315,7 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
         tracing::warn!("audit outbox drain timed out; committed intents remain queued");
     }
 
+    outcome_task.abort();
     outbox_task.abort();
     if let Some(task) = artifact_task {
         task.abort();
@@ -392,6 +394,31 @@ struct AdminServer {
     task: tokio::task::JoinHandle<Result<(), BoxError>>,
     shutdown: tokio::sync::oneshot::Sender<()>,
 }
+
+/// The completeness gauges are a fleet SLO signal, not a live counter. Five
+/// minutes bounds the query cost on every replica and still catches a trend
+/// long before the alert's 30-minute window resolves.
+const OUTCOME_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Publishes the ledger-to-audit completeness series whether or not the admin
+/// listener is enabled: an alert that silently never fires is worse than none.
+fn spawn_outcome_sampler(
+    service: Arc<admin::AdminService>,
+    audit_enabled: bool,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(OUTCOME_SAMPLE_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        // The first tick is immediate, so a fresh process publishes a sample
+        // (and the audit switch) before the first scrape.
+        loop {
+            interval.tick().await;
+            admin::health::sample_outcome_metrics(&service, audit_enabled).await;
+        }
+    })
+}
+
 async fn start_admin(
     config: &Config,
     service: Arc<admin::AdminService>,

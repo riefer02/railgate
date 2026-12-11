@@ -190,7 +190,8 @@ must never be the only evidence that something did not happen.
   audit takes a bounded best-effort path. Opted-in call ledgers write synchronously,
   and a separately retained signed manifest verifies covered runs.
   `admin ledger outcomes` and the dashboard audit card join the ledger to the audit
-  row and report known, pending, unknown, and unjoinable outcomes.
+  row and report known, pending, unknown, and unjoinable outcomes. A five-minute
+  sampler exports the unknown ratio for fleet alerting.
   [Call-ledger anchors](ledger-anchors.md) ·
   [Outcome completeness](adr/0022-outcome-completeness.md)
 - The runtime commits job state transitions and approval events to its Postgres
