@@ -174,6 +174,15 @@ pub trait JobStore: Send + Sync {
     /// Queue age for all jobs and for jobs ready to claim with tenant capacity.
     async fn queue_ages(&self) -> Result<QueueAges, StoreError>;
 
+    /// Rebuild derived claim state from the jobs table and return how many
+    /// tenant rows were repaired. Postgres keeps a per-tenant running counter
+    /// so a claim does not count rows; a restore or a manual write can leave it
+    /// stale, so startup and the lease sweep call this. Adapters with no derived
+    /// state keep the default and report zero.
+    async fn reconcile_slots(&self) -> Result<u64, StoreError> {
+        Ok(0)
+    }
+
     /// A cheap liveness check for `/ready`.
     async fn ping(&self) -> Result<(), StoreError>;
 }

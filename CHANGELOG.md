@@ -7,6 +7,18 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- Runtime claim attempts export `runtime_claim_seconds` (millisecond buckets)
+  and `runtime_claim_attempts_total{outcome}`, with alerts for claim latency and
+  for empty claims that dominate while a backlog exists. The claim now selects
+  candidates from a trigger-maintained per-tenant counter instead of counting
+  running jobs, so a saturated backlog no longer makes every attempt walk the
+  queue (p50 172 ms at 100k queued rows, now ~2 ms), and an empty claim retries
+  in 50 ms before backing off to `RUNTIME_WORKER_IDLE_MS`. The exact per-tenant
+  count still enforces the cap, and startup plus the lease sweep reconcile the
+  counter from `jobs`. `runtime/examples/claim_bench.rs` reproduces the
+  measurements; [ADR 0019](docs/adr/0019-claim-path-capacity.md) records the
+  design, the rejected blocking-lock variant, and the remaining
+  commit-throughput ceiling.
 - A system health dashboard on the admin listener (`/dashboard`) backed by
   `GET /v1/system/health`: one verdict, an attention list, four vitals, and a
   compact expandable row for readiness, the database, the route table,

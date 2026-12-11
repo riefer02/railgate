@@ -96,6 +96,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_tenant_running_limit(config.tenant_running_limit),
     );
     let jobs: Arc<dyn store::JobStore> = jobs_concrete;
+    // A restore or a manual write can leave the per-tenant counters empty, and
+    // a worker would then see no claimable tenant at all. Repair from the jobs
+    // table before the first claim instead of waiting for the sweep.
+    match jobs.reconcile_slots().await {
+        Ok(0) => {}
+        Ok(repaired) => tracing::info!(repaired, "repaired tenant running counters at startup"),
+        Err(error) => tracing::warn!(%error, "could not reconcile tenant running counters"),
+    }
     let approval_feed = Arc::new(store::approval_feed::PgApprovalFeed::new(pool.clone()));
     let approvals_concrete = Arc::new(store::PgApprovalStore::with_tenant_job_limit(
         pool,
@@ -198,6 +206,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let metrics = metrics_exporter_prometheus::PrometheusBuilder::new()
         .set_buckets(metric_names::JOB_DURATION_BUCKETS)
         .map_err(|error| format!("could not configure metrics: {error}"))?
+        // Claim latency is milliseconds; job duration is seconds. Sharing the
+        // buckets would hide the claim knee inside the first second-scale bucket.
+        .set_buckets_for_metric(
+            metrics_exporter_prometheus::Matcher::Full(metric_names::CLAIM_SECONDS.to_owned()),
+            metric_names::CLAIM_DURATION_BUCKETS,
+        )
+        .map_err(|error| format!("could not configure claim metrics: {error}"))?
         .install_recorder()
         .map_err(|error| format!("could not install metrics: {error}"))?;
 

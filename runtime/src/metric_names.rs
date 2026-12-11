@@ -6,6 +6,16 @@
 
 pub const JOBS_ACCEPTED_TOTAL: &str = "runtime_jobs_accepted_total";
 pub const JOBS_CLAIMED_TOTAL: &str = "runtime_jobs_claimed_total";
+/// How long one claim attempt took, claimed or empty. This is the signal that
+/// moves before the queue does: a saturated backlog turns every empty attempt
+/// into a scan, and the histogram shows it while throughput still looks fine.
+pub const CLAIM_SECONDS: &str = "runtime_claim_seconds";
+pub const CLAIM_ATTEMPTS_TOTAL: &str = "runtime_claim_attempts_total";
+/// Claims sit at milliseconds until they do not. The bucket boundary at 50 ms
+/// is the operator's prompt: above it, idle workers are doing queue work.
+pub const CLAIM_DURATION_BUCKETS: &[f64] = &[
+    0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
+];
 pub const JOBS_SUCCEEDED_TOTAL: &str = "runtime_jobs_succeeded_total";
 pub const JOBS_FAILED_TOTAL: &str = "runtime_jobs_failed_total";
 pub const JOBS_RETRIED_TOTAL: &str = "runtime_jobs_retried_total";
@@ -49,6 +59,8 @@ pub const RETRYABLE_JOBS: &str = "runtime_retryable_jobs";
 pub const ALL: &[&str] = &[
     JOBS_ACCEPTED_TOTAL,
     JOBS_CLAIMED_TOTAL,
+    CLAIM_SECONDS,
+    CLAIM_ATTEMPTS_TOTAL,
     JOBS_SUCCEEDED_TOTAL,
     JOBS_FAILED_TOTAL,
     JOBS_RETRIED_TOTAL,
@@ -117,5 +129,33 @@ mod tests {
             "job latency needs histogram buckets, not a summary"
         );
         assert!(rendered.contains("le=\"30\""));
+    }
+
+    #[test]
+    fn claim_latency_uses_its_own_millisecond_buckets() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .set_buckets(super::JOB_DURATION_BUCKETS)
+            .expect("job duration buckets")
+            .set_buckets_for_metric(
+                metrics_exporter_prometheus::Matcher::Full(super::CLAIM_SECONDS.to_owned()),
+                super::CLAIM_DURATION_BUCKETS,
+            )
+            .expect("claim buckets")
+            .build_recorder();
+        let handle = recorder.handle();
+
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(super::CLAIM_SECONDS).record(0.002);
+        });
+
+        let rendered = handle.render();
+        assert!(
+            rendered.contains("runtime_claim_seconds_bucket{le=\"0.0025\"}"),
+            "a 2 ms claim must land in the claim buckets, not the job-duration ones: {rendered}"
+        );
+        assert!(
+            !rendered.contains("runtime_claim_seconds_bucket{le=\"30\"}"),
+            "claim latency must not inherit second-scale job buckets"
+        );
     }
 }

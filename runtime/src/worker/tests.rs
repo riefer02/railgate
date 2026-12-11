@@ -1333,3 +1333,29 @@ async fn newly_required_action_scopes_need_a_new_approval() {
     );
     assert_eq!(evidence.outcomes(), ["failed"]);
 }
+
+#[test]
+fn an_empty_claim_retries_quickly_then_backs_off_to_idle() {
+    let idle = Duration::from_secs(1);
+    let first = next_idle_backoff(Duration::ZERO, idle);
+    assert_eq!(first, Duration::from_millis(50));
+
+    let mut current = first;
+    for _ in 0..10 {
+        current = next_idle_backoff(current, idle);
+    }
+    assert_eq!(
+        current, idle,
+        "the retry interval must reach the configured idle"
+    );
+
+    assert_eq!(
+        next_idle_backoff(Duration::ZERO, Duration::ZERO),
+        Duration::ZERO
+    );
+    assert_eq!(
+        next_idle_backoff(Duration::ZERO, Duration::from_millis(10)),
+        Duration::from_millis(10),
+        "a short idle interval is not stretched to the 50 ms floor"
+    );
+}

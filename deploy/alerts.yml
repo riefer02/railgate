@@ -298,6 +298,35 @@ groups:
           summary: "Tenants are at their running-job limit"
           description: "At least one tenant has maxed its concurrent jobs for 10 minutes. Inspect long-running jobs and per-tenant limits."
 
+      # A claim normally takes milliseconds. When every tenant is saturated,
+      # the candidate query walks the queued backlog before returning nothing,
+      # so idle workers turn the queue into database load. This fires before
+      # the queue-age alert does, and it names the mechanism.
+      - alert: RuntimeClaimLatencyHigh
+        expr: histogram_quantile(0.99, sum(rate(runtime_claim_seconds_bucket[5m])) by (le)) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runtime claim attempts are slow"
+          description: "Claim p99 is above 50 ms for 10 minutes. Check queued backlog size, tenant saturation, and worker count; see ADR 0019."
+
+      # Empty claims are normal on an idle fleet. Empty claims dominating
+      # *while a backlog exists* mean workers cannot take the work they see:
+      # tenant slots are full or the claim candidate is contended.
+      - alert: RuntimeClaimMostlyEmpty
+        expr: |
+          (sum(rate(runtime_claim_attempts_total{outcome="empty"}[5m]))
+           / clamp_min(sum(rate(runtime_claim_attempts_total[5m])), 1e-9)) > 0.9
+          and on()
+          (sum(runtime_jobs{state="queued"}) > 100)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runtime workers cannot claim queued work"
+          description: "More than 90% of claim attempts found nothing while a backlog exists. Check per-tenant running limits, saturation, and idle backoff."
+
       - alert: RuntimeRetriesExhausted
         expr: increase(runtime_jobs_failed_total{code="max_attempts"}[30m]) > 0
         for: 5m
