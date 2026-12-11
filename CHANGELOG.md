@@ -61,6 +61,11 @@ versions follow [Semantic Versioning](https://semver.org).
 - Tenant-scoped reconciliation for external action attempts without a confirmed result.
 - A populated runtime migration check, a logical restore drill, and a reusable
   configured-target read-only release canary.
+- `gateway_data_audit_events_total` gives the audit loss ratio a denominator, and
+  `gateway_data_audit_dropped_total{reason}` separates queue backpressure from a
+  stopped writer. A six-hour 0.1% loss budget, an alert, and
+  [ADR 0021](docs/adr/0021-call-outcomes-and-audit-loss.md) state the contract:
+  a missing audit row means the outcome is unknown, not successful.
 
 ### Changed
 
@@ -109,6 +114,10 @@ versions follow [Semantic Versioning](https://semver.org).
   unconfirmed action that requires reconciliation stops the job.
 - The runtime saves the original scope grant at admission and enforces it
   alongside current scope and approval rules at dispatch.
+- The call ledger reads the run head and its tool membership in one statement,
+  and only inserts `run_state` when the run is actually absent. On the query
+  half of the write, p50 drops from 0.66–0.75 ms to 0.53–0.57 ms
+  (`synchronous_commit=off`); the commit fsync still dominates a durable write.
 
 ### Fixed
 

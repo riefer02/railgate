@@ -356,6 +356,93 @@ fn retry_delay(attempt: usize) -> Duration {
     Duration::from_millis(base + jitter)
 }
 
+/// Everything one writer needs before it evaluates a batch: the chain head,
+/// the counters, and the tools the run has already used. One read, not three.
+struct RunSnapshot {
+    last_seq: i64,
+    last_hash: [u8; 32],
+    counts: RunCounts,
+    cumulative_cost_micros: u64,
+    tools: HashSet<String>,
+}
+
+/// Reads the run head and its tool membership in one statement. Verification
+/// does not use this: it reads the same facts separately so a broken row can
+/// name which side disagreed.
+async fn load_run(
+    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    run: &RunKey,
+) -> Result<Option<RunSnapshot>, sqlx::Error> {
+    let state = sqlx::query(
+        "SELECT s.last_seq, s.last_hash, s.calls, s.units, s.distinct_tools,
+                s.cumulative_cost_micros, COALESCE(t.tools, '{}'::text[]) AS tools
+         FROM run_state s
+         LEFT JOIN LATERAL (
+             SELECT array_agg(tool_name) AS tools
+             FROM run_tools
+             WHERE tenant_id = s.tenant_id
+               AND principal = s.principal
+               AND run_id = s.run_id
+         ) t ON TRUE
+         WHERE s.tenant_id = $1 AND s.principal = $2 AND s.run_id = $3",
+    )
+    .bind(&run.tenant_id)
+    .bind(&run.principal)
+    .bind(&run.run_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+
+    let Some(state) = state else {
+        return Ok(None);
+    };
+
+    Ok(Some(RunSnapshot {
+        last_seq: state.try_get("last_seq")?,
+        last_hash: hash32(state.try_get::<Vec<u8>, _>("last_hash")?)?,
+        counts: RunCounts {
+            calls: u64::try_from(state.try_get::<i64, _>("calls")?).unwrap_or(0),
+            units: u64::try_from(state.try_get::<i64, _>("units")?).unwrap_or(0),
+            distinct_tools: u64::try_from(state.try_get::<i64, _>("distinct_tools")?).unwrap_or(0),
+        },
+        cumulative_cost_micros: u64::try_from(state.try_get::<i64, _>("cumulative_cost_micros")?)
+            .unwrap_or(0),
+        tools: state
+            .try_get::<Vec<String>, _>("tools")?
+            .into_iter()
+            .collect(),
+    }))
+}
+
+/// Loads the run, creating `run_state` only when it is actually absent. The
+/// first call of a run pays the insert; every later call reads one row.
+async fn ensure_run(
+    transaction: &mut sqlx::Transaction<'_, Postgres>,
+    run: &RunKey,
+) -> Result<Option<RunSnapshot>, sqlx::Error> {
+    if let Some(snapshot) = load_run(transaction, run).await? {
+        return Ok(Some(snapshot));
+    }
+
+    // The row exists before the first call so the counters and chain head have
+    // one place to live. `ON CONFLICT` makes two replicas racing on the first
+    // call converge instead of failing.
+    sqlx::query(
+        "INSERT INTO run_state (tenant_id, principal, run_id, last_seq, last_hash)
+         VALUES ($1, $2, $3, 0, $4)
+         ON CONFLICT (tenant_id, principal, run_id) DO NOTHING",
+    )
+    .bind(&run.tenant_id)
+    .bind(&run.principal)
+    .bind(&run.run_id)
+    .bind(GENESIS_HASH.as_slice())
+    .execute(&mut **transaction)
+    .await?;
+
+    // A concurrent replica may have created the row. The next statement starts
+    // a fresh snapshot, so it sees that committed row rather than nothing.
+    load_run(transaction, run).await
+}
+
 /// One optimistic attempt. `Ok(None)` means another writer advanced the run
 /// first; the caller retries with fresh counters.
 async fn try_record(
@@ -375,52 +462,18 @@ async fn try_record(
     };
     let mut transaction = connection.begin().await?;
 
-    // The row exists before the first call so the counters and chain head have
-    // one place to live. `ON CONFLICT` makes the creator cheap to retry.
-    sqlx::query(
-        "INSERT INTO run_state (tenant_id, principal, run_id, last_seq, last_hash)
-         VALUES ($1, $2, $3, 0, $4)
-         ON CONFLICT (tenant_id, principal, run_id) DO NOTHING",
-    )
-    .bind(&context.run.tenant_id)
-    .bind(&context.run.principal)
-    .bind(&context.run.run_id)
-    .bind(GENESIS_HASH.as_slice())
-    .execute(&mut *transaction)
-    .await?;
-
-    let state = sqlx::query(
-        "SELECT last_seq, last_hash, calls, units, distinct_tools, cumulative_cost_micros
-         FROM run_state
-         WHERE tenant_id = $1 AND principal = $2 AND run_id = $3",
-    )
-    .bind(&context.run.tenant_id)
-    .bind(&context.run.principal)
-    .bind(&context.run.run_id)
-    .fetch_one(&mut *transaction)
-    .await?;
-
-    let last_seq: i64 = state.try_get("last_seq")?;
-    let last_hash = hash32(state.try_get::<Vec<u8>, _>("last_hash")?)?;
-    let mut counts = RunCounts {
-        calls: u64::try_from(state.try_get::<i64, _>("calls")?).unwrap_or(0),
-        units: u64::try_from(state.try_get::<i64, _>("units")?).unwrap_or(0),
-        distinct_tools: u64::try_from(state.try_get::<i64, _>("distinct_tools")?).unwrap_or(0),
+    let Some(snapshot) = ensure_run(&mut transaction, &context.run).await? else {
+        // The row vanished between the insert and the read, which only a
+        // concurrent whole-run retention can cause. Retry with a fresh read.
+        transaction.rollback().await?;
+        return Ok(None);
     };
-    let mut cumulative_cost_micros =
-        u64::try_from(state.try_get::<i64, _>("cumulative_cost_micros")?).unwrap_or(0);
 
-    let existing_tools: Vec<String> = sqlx::query_scalar(
-        "SELECT tool_name FROM run_tools
-         WHERE tenant_id = $1 AND principal = $2 AND run_id = $3",
-    )
-    .bind(&context.run.tenant_id)
-    .bind(&context.run.principal)
-    .bind(&context.run.run_id)
-    .fetch_all(&mut *transaction)
-    .await?;
-
-    let mut tools: HashSet<String> = existing_tools.into_iter().collect();
+    let last_seq = snapshot.last_seq;
+    let last_hash = snapshot.last_hash;
+    let mut counts = snapshot.counts;
+    let mut cumulative_cost_micros = snapshot.cumulative_cost_micros;
+    let mut tools = snapshot.tools;
     let mut new_tools: Vec<(&str, i64)> = Vec::new();
     let mut seq = last_seq;
     let mut previous_hash = last_hash;

@@ -282,7 +282,7 @@ PodDisruptionBudget, and anti-affinity.
 | Long SSE | Deploy drain cuts the stream. | Raise `SHUTDOWN_DRAIN_SECS` or accept reconnects; clients reconnect. |
 | Per-replica limits | N replicas allow N × configured. | Divide by replica count or document it. Per-user limits are the real protection. |
 | JWKS cache | IdP rotation or outage. | Cache, refresh on unknown `kid`, serve `503` on outage, alert. |
-| Audit queue | Spikes drop events. | Bounded queue, `gateway_data_audit_dropped_total`, batch inserts, alert. |
+| Audit queue | Spikes drop events; the call's outcome is then unknown, not successful. | Bounded queue, batch inserts, `gateway_data_audit_dropped_total{reason}`, a written counter for the 0.1% loss budget, alert (ADR 0021). |
 | Call ledger | A synchronous Postgres write or per-run contention; the call fails closed. | Keep the pool sized; alert on `gateway_sequence_denials_total{rule="ledger_write_failed"}`. A database outage denies opted-in calls while non-opted-in routes keep serving from cache. |
 
 ### Stateless MCP and replicas

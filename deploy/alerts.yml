@@ -201,7 +201,16 @@ groups:
           severity: warning
         annotations:
           summary: "Data-plane audit is dropping events"
-          description: "The bounded queue is full. Increase capacity or reduce traffic; the audit trail has gaps."
+          description: "The bounded queue is full ({{ $labels.reason }}). Increase capacity or reduce traffic; the outcome of those calls is unknown, not successful."
+
+      - alert: DataAuditWriterClosed
+        expr: increase(gateway_data_audit_dropped_total{reason="closed"}[10m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The data audit writer stopped consuming"
+          description: "Events are being recorded with no writer alive. This is a shutdown-order or task-lifecycle defect, not backpressure."
 
       - alert: DataAuditWriteFailures
         expr: increase(gateway_data_audit_write_failures_total[10m]) > 0
@@ -211,6 +220,27 @@ groups:
         annotations:
           summary: "Data-plane audit writes are failing"
           description: "Check Postgres health and the data_audit_events table."
+
+      - alert: DataAuditLossBudget
+        expr: |
+          (
+            sum(increase(gateway_data_audit_dropped_total[6h]))
+            + sum(increase(gateway_data_audit_write_failures_total[6h]))
+          )
+          /
+          clamp_min(
+            sum(increase(gateway_data_audit_events_total[6h]))
+            + sum(increase(gateway_data_audit_dropped_total[6h]))
+            + sum(increase(gateway_data_audit_write_failures_total[6h])),
+            1
+          )
+          > 0.001
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Data-plane audit loss exceeds its budget"
+          description: "More than 0.1% of routed calls lost their audit row over six hours (ADR 0021). The outcome is unknown, not successful. Check Postgres, the audit queue, and the batch size."
 
       - alert: DataAuditShutdownTimeout
         expr: increase(gateway_data_audit_shutdown_timeouts_total[10m]) > 0

@@ -351,8 +351,19 @@ impl AuditSink for ChannelAudit {
             );
         }
 
-        if self.sender.try_send(event).is_err() {
-            metrics::counter!(crate::metric_names::DATA_AUDIT_DROPPED_TOTAL).increment(1);
+        if let Err(error) = self.sender.try_send(event) {
+            // `closed` means the writer task is gone, which is a shutdown bug,
+            // not backpressure. Keep the two apart so the loss budget has a
+            // trustworthy numerator.
+            let reason = match error {
+                mpsc::error::TrySendError::Full(_) => "full",
+                mpsc::error::TrySendError::Closed(_) => "closed",
+            };
+            metrics::counter!(
+                crate::metric_names::DATA_AUDIT_DROPPED_TOTAL,
+                "reason" => reason,
+            )
+            .increment(1);
         }
     }
 }
@@ -624,7 +635,14 @@ async fn insert(pool: &PgPool, events: &[DataAuditEvent]) -> Result<(), sqlx::Er
         .build()
         .execute(pool)
         .await
-        .map(|_| ())
+        .map(|_| ())?;
+
+    // Counted here, not in `run`: salvage re-inserts a batch through this
+    // function, so one place counts rows that actually reached the table.
+    metrics::counter!(crate::metric_names::DATA_AUDIT_EVENTS_TOTAL)
+        .increment(u64::try_from(events.len()).unwrap_or(u64::MAX));
+
+    Ok(())
 }
 
 /// Serialises retention across replicas. The data audit is not hash-chained,
@@ -793,6 +811,33 @@ mod tests {
         );
         assert_eq!(received.detail["schema_version"], EVIDENCE_SCHEMA_VERSION);
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_full_channel_is_counted_as_backpressure_not_a_closed_writer() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+
+        metrics::with_local_recorder(&recorder, || {
+            let (audit, _receiver) = ChannelAudit::new(1, "test");
+            audit.record(event());
+            audit.record(event());
+        });
+
+        let rendered = handle.render();
+        let dropped = crate::metric_names::DATA_AUDIT_DROPPED_TOTAL;
+        assert!(
+            rendered.contains(&format!("{dropped}{{reason=\"full\"}} 1")),
+            "a full queue must be distinguishable from a dead writer: {rendered}"
+        );
+        assert!(
+            !rendered.contains("reason=\"closed\""),
+            "no writer shut down during this test"
+        );
+        assert!(
+            !rendered.contains(crate::metric_names::DATA_AUDIT_EVENTS_TOTAL),
+            "a dropped event must never be counted as written"
+        );
     }
 
     #[tokio::test]
