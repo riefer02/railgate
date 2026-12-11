@@ -1232,7 +1232,14 @@ components:
         - known_outcomes
         - unknown_outcomes
         - unjoinable_calls
+        - audit_enabled
       properties:
+        audit_enabled:
+          type: boolean
+          description: >-
+            Whether this replica writes per-call data-audit rows. When false the
+            report counts every settled request as unknown because no outcome row
+            exists; that is configuration, not measured loss.
         since:
           type: string
           format: date-time

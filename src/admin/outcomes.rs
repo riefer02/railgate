@@ -88,6 +88,9 @@ impl AdminService {
         let since = until - window;
         let settled_before = until - settle;
 
+        // Record failures too: a report that fails slowly is a dashboard
+        // problem whether or not it returns rows.
+        let started = std::time::Instant::now();
         let row = sqlx::query(
             "WITH admitted AS (
                  SELECT tenant_id, request_id, min(occurred_at) AS first_seen
@@ -130,8 +133,15 @@ impl AdminService {
         .bind(tenant)
         .bind(settled_before)
         .fetch_one(&self.pool)
-        .await
-        .map_err(AdminError::Store)?;
+        .await;
+
+        metrics::histogram!(
+            crate::metric_names::ADMIN_QUERY_DURATION_SECONDS,
+            "query" => "outcome_completeness"
+        )
+        .record(started.elapsed().as_secs_f64());
+
+        let row = row.map_err(AdminError::Store)?;
 
         let settled_requests: i64 = row
             .try_get("settled_requests")

@@ -1223,6 +1223,14 @@ async fn run_ledger_command(
             );
             println!("  pending:           {}", report.pending_requests);
             println!("  unjoinable calls:  {}", report.unjoinable_calls);
+            if report.settled_requests > 0 && report.known_outcomes == 0 {
+                println!();
+                println!(
+                    "No outcome rows matched. A deployment with DATA_AUDIT_ENABLED=false writes \
+                     none,"
+                );
+                println!("and this report cannot tell that apart from lost rows.");
+            }
             if !report.is_complete() {
                 return Err("outcome completeness has a gap: unknown or unjoinable calls".into());
             }

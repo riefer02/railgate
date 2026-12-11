@@ -241,7 +241,10 @@ it is written before dispatch.
 On a route where admission evidence must be mandatory, set
 `sequence.require_run_grant=true` in the tool policy. Every tool call then needs a
 valid issuer-signed `railgate_run_id`, so no caller can skip the ledger by omitting
-`X-Run-Id`. Startup warns for every sequence route that has not set it.
+`X-Run-Id`. Startup warns for every sequence route that has not set it, and the
+gateway repeats that warning whenever a new route table is installed, so a route
+written through the admin API or the CLI is flagged within one refresh interval
+instead of at the next restart.
 
 The gateway compares durable admission with the best-effort outcome row:
 
@@ -257,7 +260,10 @@ api-gateway admin ledger outcomes --tenant acme --hours 24 --settle-seconds 300
 
 The command exits non-zero when `unknown` or `unjoinable` is non-zero, so it can
 gate a periodic check. `GET /v1/ledger/outcomes?tenant=acme&hours=24&settle_seconds=300`
-returns the same JSON with the `audit:read` scope. The `/dashboard` audit card shows
+returns the same JSON with the `audit:read` scope, plus `audit_enabled`: with
+`DATA_AUDIT_ENABLED=false` no outcome row is written, so every settled request
+reports as unknown and that field says why. The CLI prints the same caveat when
+nothing matched. The `/dashboard` audit card shows
 the same report for the last hour and caches it for a minute. It also shows an
 `Admission optional routes` count: those sequence routes do not require a run grant,
 so their ledger rows are only written when the caller sends `X-Run-Id`.

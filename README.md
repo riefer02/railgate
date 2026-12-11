@@ -454,8 +454,10 @@ To see whether admitted requests have an outcome row, run
 `api-gateway admin ledger outcomes --tenant acme --hours 24` or
 `GET /v1/ledger/outcomes` with `audit:read`. It joins the durable ledger to the
 audit row on `(tenant_id, request_id)` and reports known, pending, and unknown
-outcomes; `unjoinable` counts calls with no request id. The command exits
-non-zero on a gap, and the `/dashboard` audit card shows the last hour
+outcomes; `unjoinable` counts calls with no request id. The HTTP response also
+carries `audit_enabled`: with data audit switched off, every settled request is
+unknown by configuration, not by loss. The command exits non-zero on a gap, and
+the `/dashboard` audit card shows the last hour
 ([ADR 0022](docs/adr/0022-outcome-completeness.md)).
 
 #### Signed ledger anchors

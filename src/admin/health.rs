@@ -442,6 +442,13 @@ impl SystemHealth {
         }
     }
 
+    /// Whether this replica writes per-call data-audit rows. The HTTP report
+    /// states it so a caller does not read "every request is unknown" as data
+    /// loss when audit was deliberately switched off.
+    pub(crate) fn audit_enabled(&self) -> bool {
+        self.audit_enabled
+    }
+
     /// One sampler tick. The background task owns the cadence; admin requests
     /// only read the resulting window, so polling the page does not change the
     /// measurement interval.
