@@ -61,7 +61,7 @@ State the contract instead:
   `gateway_data_audit_shutdown_timeouts_total` is a separate alert. That is a
   known blind spot, not a claim that the budget covers a crash.
 
-- **The budget is explicit.** At most 0.1% of routed calls may lose their audit
+- **The budget is explicit.** At most 0.1% of routed requests may lose their audit
   row over six hours, and any `reason="closed"` drop is a bug. The default queue
   is 1,024 events with a 100-row batch; a 10k-call/s site absorbs roughly a
   tenth of a second of writer stall before dropping, which is the intended
@@ -97,7 +97,7 @@ change. Per-call data is a different volume class.
   design, not a switch, and it would be opt-in for the same reason the ledger
   is.
 - The same reasoning applies to the runtime: job lifecycle evidence is durable
-  and chained; operational metrics are not.
+  and can be sealed into a signed archive; operational metrics are not.
 
 ## Revisit when
 

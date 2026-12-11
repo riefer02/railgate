@@ -195,13 +195,13 @@ groups:
           description: "Fail-closed sequence routes are denying tool calls because the ledger write failed. The denial is a JSON-RPC 200, so check this counter, not the HTTP error rate."
 
       - alert: DataAuditDropped
-        expr: increase(gateway_data_audit_dropped_total[10m]) > 0
+        expr: increase(gateway_data_audit_dropped_total{reason="full"}[10m]) > 0
         for: 1m
         labels:
           severity: warning
         annotations:
           summary: "Data-plane audit is dropping events"
-          description: "The bounded queue is full ({{ $labels.reason }}). Increase capacity or reduce traffic; the outcome of those calls is unknown, not successful."
+          description: "The bounded queue is full. Increase capacity or reduce traffic; the outcome of those calls is unknown, not successful."
 
       - alert: DataAuditWriterClosed
         expr: increase(gateway_data_audit_dropped_total{reason="closed"}[10m]) > 0
@@ -243,7 +243,7 @@ groups:
           severity: warning
         annotations:
           summary: "Data-plane audit loss exceeds its budget"
-          description: "More than 0.1% of routed calls lost their audit row over six hours (ADR 0021). The outcome is unknown, not successful. Check Postgres, the audit queue, and the batch size."
+          description: "More than 0.1% of routed requests lost their audit row over six hours (ADR 0021). The outcome is unknown, not successful. Check Postgres, the audit queue, and the batch size."
 
       - alert: DataAuditShutdownTimeout
         expr: increase(gateway_data_audit_shutdown_timeouts_total[10m]) > 0

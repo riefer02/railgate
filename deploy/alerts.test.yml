@@ -97,7 +97,7 @@ tests:
               severity: warning
             exp_annotations:
               summary: "Data-plane audit loss exceeds its budget"
-              description: "More than 0.1% of routed calls lost their audit row over six hours (ADR 0021). The outcome is unknown, not successful. Check Postgres, the audit queue, and the batch size."
+              description: "More than 0.1% of routed requests lost their audit row over six hours (ADR 0021). The outcome is unknown, not successful. Check Postgres, the audit queue, and the batch size."
 
   - interval: 1m
     input_series:
@@ -117,6 +117,9 @@ tests:
             exp_annotations:
               summary: "The data audit writer stopped consuming"
               description: "Events are being recorded with no writer alive. This is a shutdown-order or task-lifecycle defect, not backpressure."
+      - eval_time: 4m
+        alertname: DataAuditDropped
+        exp_alerts: []
 
   - interval: 1m
     input_series:
@@ -132,4 +135,4 @@ tests:
               severity: warning
             exp_annotations:
               summary: "Data-plane audit is dropping events"
-              description: "The bounded queue is full (full). Increase capacity or reduce traffic; the outcome of those calls is unknown, not successful."
+              description: "The bounded queue is full. Increase capacity or reduce traffic; the outcome of those calls is unknown, not successful."
