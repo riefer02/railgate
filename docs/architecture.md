@@ -200,6 +200,7 @@ tables, and the audit writer remains the only writer to `data_audit_events`.
 | Run sequence state | `ledger` (`run_state`) | one row per run; an in-process lock serialises its writers; retained whole |
 | Run tool membership | `ledger` (`run_tools`) | bounded by `max_distinct_tools` or the hard 4096-tool ceiling |
 | Readiness | `state::Readiness` | TTL + grace; OAuth replicas also require a cached JWKS |
+| Outcome completeness | `admin::health::SystemHealth` | one report per replica, refreshed at most once a minute; not on the request path |
 
 Runtime state is separate and never appears in these tables: `runtime/src/store` owns
 `jobs` and the approval records (`action_intents`, `approval_requests`,

@@ -38,7 +38,9 @@ something nobody asks it to prove.
 
 > Superseded in part by [ADR 0007](0007-call-ledger.md). A route that opts into a
 > sequence policy now writes a separate synchronous `call_ledger`; `data_audit_events`
-> keeps the queue, batching, and drop behaviour described here.
+> keeps the queue, batching, and drop behaviour described here. [ADR 0021](0021-call-outcomes-and-audit-loss.md)
+> makes that loss measurable, and [ADR 0022](0022-outcome-completeness.md) reports how
+> many admitted requests have an outcome; neither changes the queue.
 
 ## Consequences
 

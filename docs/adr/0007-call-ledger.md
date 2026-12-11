@@ -40,6 +40,9 @@ Add a separate `call_ledger` table. Do not chain `data_audit_events`.
   written before dispatch. A later timeout, exchange failure, or breaker
   rejection still appears in `data_audit_events` with its status and latency;
   the ledger answers what the run was allowed to touch and in what order.
+  [ADR 0022](0022-outcome-completeness.md) reports how many admitted requests
+  have an outcome by joining the ledger to the audit row; it does not change
+  this record.
 - **The chain is per run.** `seq` is gap-free inside `(tenant_id, run_id)` and
   `chain_hash = sha256(prev_hash || canonical_encoding(row))`. The first row of
   a run points at a 32-byte zero genesis. Nullable or absent run ids are not

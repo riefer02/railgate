@@ -315,7 +315,9 @@ needed. Export rows to the customer's SIEM if the contract requires it.
 
 A route opts in with a `sequence` object inside its tool policy, and a request opts in
 with a well-formed `X-Run-Id`. Both are required: without a run id the feature is off,
-with no ledger row and no policy evaluation.
+with no ledger row and no policy evaluation. If admission evidence must be mandatory,
+set `sequence.require_run_grant=true`: every tool call then needs a valid issuer-signed
+`railgate_run_id`, and startup warns for every sequence route that omits it.
 
 ```bash
 api-gateway admin route put mcp \
