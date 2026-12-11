@@ -455,6 +455,83 @@ async fn admission_persists_w3c_trace_context() {
 }
 
 #[tokio::test]
+async fn admission_persists_the_gateway_request_id() {
+    let (app, evidence) = app_with_sink();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/jobs")
+                .header("authorization", "Bearer alpha")
+                .header("content-type", "application/json")
+                .header("x-request-id", "gw-request-123")
+                .body(Body::from(IDEMPOTENT_BODY))
+                .unwrap(),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    let body = to_bytes(response.into_body(), 16_384)
+        .await
+        .expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert!(
+        body.get("gateway_request_id").is_none(),
+        "the correlation id is internal and must not leak into the job view"
+    );
+
+    let event = evidence.last().expect("accepted event");
+    assert_eq!(event["gateway_request_id"], "gw-request-123");
+}
+
+#[tokio::test]
+async fn an_invalid_gateway_request_id_is_ignored() {
+    let (app, evidence) = app_with_sink();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/jobs")
+                .header("authorization", "Bearer alpha")
+                .header("content-type", "application/json")
+                .header("x-request-id", "not a request id")
+                .body(Body::from(IDEMPOTENT_BODY))
+                .unwrap(),
+        )
+        .await
+        .expect("response");
+    assert_eq!(
+        response.status(),
+        StatusCode::ACCEPTED,
+        "an invalid correlation id must not reject the admission"
+    );
+
+    let event = evidence.last().expect("accepted event");
+    assert!(
+        event
+            .get("gateway_request_id")
+            .is_none(),
+        "an invalid id must not be persisted as a join key"
+    );
+}
+
+#[test]
+fn gateway_request_id_is_bounded_printable_ascii() {
+    let mut headers = HeaderMap::new();
+    assert_eq!(gateway_request_id(&headers), None);
+
+    headers.insert("x-request-id", "gw-1".parse().expect("header"));
+    assert_eq!(gateway_request_id(&headers).as_deref(), Some("gw-1"));
+
+    headers.insert("x-request-id", "has space".parse().expect("header"));
+    assert_eq!(gateway_request_id(&headers), None);
+
+    headers.insert("x-request-id", "a".repeat(129).parse().expect("header"));
+    assert_eq!(gateway_request_id(&headers), None);
+}
+
+#[tokio::test]
 async fn admission_and_cancellation_emit_evidence() {
     let (app, evidence) = app_with_sink();
 

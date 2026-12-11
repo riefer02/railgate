@@ -16,6 +16,7 @@ fn new_job() -> NewJob {
         subject: Some("user-1".to_owned()),
         actor: None,
         parent_request_id: Some("req-1".to_owned()),
+        gateway_request_id: None,
         parent_trace_id: None,
         parent_span_id: None,
         parent_trace_flags: None,

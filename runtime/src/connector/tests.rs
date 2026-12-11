@@ -30,6 +30,7 @@ fn job(input: Value, checkpoint: Option<Value>) -> Job {
         provenance: None,
         actor: None,
         parent_request_id: None,
+        gateway_request_id: None,
         parent_trace_id: None,
         parent_span_id: None,
         parent_trace_flags: None,

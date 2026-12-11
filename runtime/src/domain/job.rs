@@ -148,6 +148,10 @@ pub struct Job {
     pub actor: Option<Actor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_request_id: Option<String>,
+    /// The gateway's `x-request-id` that admitted this job. Internal
+    /// correlation only: never part of the API response.
+    #[serde(skip)]
+    pub gateway_request_id: Option<String>,
     /// W3C trace context from the admission request. Internal.
     #[serde(skip)]
     pub parent_trace_id: Option<String>,
@@ -199,6 +203,7 @@ pub struct NewJob {
     pub subject: Option<String>,
     pub actor: Option<Actor>,
     pub parent_request_id: Option<String>,
+    pub gateway_request_id: Option<String>,
     pub parent_trace_id: Option<String>,
     pub parent_span_id: Option<String>,
     pub parent_trace_flags: Option<u8>,

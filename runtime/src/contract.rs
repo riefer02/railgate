@@ -109,6 +109,10 @@ pub struct JobEvidence {
     pub actor: Option<Actor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// The gateway `x-request-id` that admitted this job, when there was one.
+    /// Correlation only, so a forensic search can start from either side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,6 +220,7 @@ impl JobEvidence {
             subject: job.subject.clone(),
             actor,
             request_id: job.parent_request_id.clone(),
+            gateway_request_id: job.gateway_request_id.clone(),
             trace_id: job.parent_trace_id.clone(),
             span_id: job.parent_span_id.clone(),
             event_type: event_type.to_owned(),
@@ -273,6 +278,7 @@ mod tests {
                 iss: None,
             }),
             parent_request_id: Some("req-1".to_owned()),
+            gateway_request_id: None,
             parent_trace_id: Some("4bf92f3577b34da6a3ce929d0e0e4736".to_owned()),
             parent_span_id: Some("00f067aa0ba902b7".to_owned()),
             parent_trace_flags: Some(1),

@@ -287,7 +287,10 @@ loss, and the CLI exits non-zero on it too. The gauges are global: aggregate
 with `max by ()`, never `sum`, because identical per-replica values must not
 add up. In development with `DATA_AUDIT_ENABLED=false` the completeness series
 do not exist and `gateway_data_audit_enabled` is `0`; production does not start
-with audit off.
+with audit off. For a job-creating route, the runtime stores the gateway's
+`x-request-id` on the job, so an incident can move from a ledger or audit row to
+the runtime job (and its evidence) by request id without joining the two
+databases ([ADR 0023](adr/0023-production-evidence-contract.md)).
 
 Runtime approvals are not in the gateway database. Migration `0010_approvals` rejects
 updates, and every approval row references `jobs` with `ON DELETE CASCADE`. A terminal

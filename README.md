@@ -461,7 +461,10 @@ the `/dashboard` audit card shows the last hour. Every replica also samples the
 same report every five minutes and exports the unknown ratio.
 `OutcomeCompletenessBudget` warns when it stays above 1% for 30 minutes, and
 `OutcomeUnjoinableCalls` warns on any call that cannot be joined
-([ADR 0022](docs/adr/0022-outcome-completeness.md)).
+([ADR 0022](docs/adr/0022-outcome-completeness.md)). The production contract is
+explicit: admission is fail-closed, edge outcomes are durable but best-effort
+and measured, and per-call durable outcomes wait for a contract
+([ADR 0023](docs/adr/0023-production-evidence-contract.md)).
 
 #### Signed ledger anchors
 
