@@ -79,10 +79,12 @@ healthy replica must not dilute a real gap.
 
 With `DATA_AUDIT_ENABLED=false` the completeness series are absent by design;
 only the 0/1 switch is exported. An alert cannot page on a measurement the
-deployment opted out of. The sampler runs whether or not the admin listener is
-enabled, because an alert that silently never fires is worse than no alert.
-The dashboard keeps its own sixty-second cache; both read the same report
-shape.
+deployment opted out of. Production now refuses to start with audit off: an
+unaudited production deployment makes every guarantee on this page vacuous, so
+it is a configuration error rather than an advisory. The opt-out remains for
+development. The sampler runs whether or not the admin listener is enabled,
+because an alert that silently never fires is worse than no alert. The
+dashboard keeps its own sixty-second cache; both read the same report shape.
 
 ## Consequences
 

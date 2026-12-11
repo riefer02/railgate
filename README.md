@@ -743,7 +743,7 @@ defaults; `cargo run -- serve --check-config` prints resolved values with secret
 | `TRUSTED_PROXIES` | — | CIDRs allowed to set the client address; empty trusts nobody |
 | `ADMIN_TIMEOUT_SECS` | `10` | Control-plane request deadline |
 | `AUDIT_RETENTION_DAYS` | `90` | Control-plane audit window; `0` keeps forever |
-| `DATA_AUDIT_ENABLED` | `true` | Per-call data-plane audit |
+| `DATA_AUDIT_ENABLED` | `true` | Per-call data-plane audit; must be `true` in production |
 | `DATA_AUDIT_QUEUE_CAPACITY` / `DATA_AUDIT_BATCH_SIZE` | `1024` / `100` | Bounded queue and batch size |
 | `DATA_AUDIT_RETENTION_DAYS` | `90` | Data audit and default call-ledger window; `0` disables the default |
 | `LEDGER_MANIFEST_PATH` | unset | Persistent JSONL file for checkpoint writing and retention |
