@@ -242,6 +242,9 @@ fn publish_outcome_metrics(enabled: bool, report: Option<&OutcomeCompleteness>) 
     ::metrics::gauge!(metric_names::LEDGER_OUTCOME_SETTLED).set(report.settled_requests as f64);
     ::metrics::gauge!(metric_names::LEDGER_OUTCOME_UNKNOWN).set(report.unknown_outcomes as f64);
     ::metrics::gauge!(metric_names::LEDGER_OUTCOME_UNKNOWN_RATIO).set(report.unknown_ratio());
+    // Not part of the ratio: a call without a request id is unjoinable no
+    // matter how many settled requests exist. The CLI fails on it too.
+    ::metrics::gauge!(metric_names::LEDGER_OUTCOME_UNJOINABLE).set(report.unjoinable_calls as f64);
 }
 
 /// A small, process-local sample of the cumulative request and histogram
@@ -1742,7 +1745,7 @@ mod tests {
             pending_requests: 5,
             known_outcomes: 98,
             unknown_outcomes: 2,
-            unjoinable_calls: 0,
+            unjoinable_calls: 3,
         };
 
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -1759,6 +1762,7 @@ mod tests {
         )));
         assert!(rendered.contains(&format!("{} 100", metric_names::LEDGER_OUTCOME_SETTLED)));
         assert!(rendered.contains(&format!("{} 2", metric_names::LEDGER_OUTCOME_UNKNOWN)));
+        assert!(rendered.contains(&format!("{} 3", metric_names::LEDGER_OUTCOME_UNJOINABLE)));
         assert!(rendered.contains(&format!("{} 1", metric_names::DATA_AUDIT_ENABLED)));
     }
 
