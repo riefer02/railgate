@@ -54,6 +54,12 @@ pub(crate) const AUDIT_OUTBOX_DEAD_LETTERED_TOTAL: &str =
     "gateway_audit_outbox_dead_lettered_total";
 pub(crate) const AUDIT_OUTBOX_DEAD_LETTERED: &str = "gateway_audit_outbox_dead_lettered";
 
+/// Latency of an admin read-model query. The `query` label names the report,
+/// never a tenant or a caller: one series per report, so the cardinality is
+/// fixed. ADR 0022 makes a cheap report a condition for the dashboard cache;
+/// this is how that condition is measured instead of assumed.
+pub(crate) const ADMIN_QUERY_DURATION_SECONDS: &str = "gateway_admin_query_duration_seconds";
+
 /// Every name above. The alert-rule test walks this; it is not used at runtime.
 #[cfg(test)]
 pub(crate) const ALL: &[&str] = &[
@@ -94,6 +100,7 @@ pub(crate) const ALL: &[&str] = &[
     AUDIT_OUTBOX_PENDING,
     AUDIT_OUTBOX_DEAD_LETTERED_TOTAL,
     AUDIT_OUTBOX_DEAD_LETTERED,
+    ADMIN_QUERY_DURATION_SECONDS,
 ];
 
 #[cfg(test)]

@@ -88,8 +88,7 @@ impl RouteTable {
     /// Routes whose sequence policy evaluates admission but does not require a
     /// run grant. Their ledger row is written only when the caller sends
     /// `X-Run-Id`, so the durable admission record is optional in practice.
-    /// Startup names them; setting `sequence.require_run_grant=true` makes the
-    /// row mandatory.
+    /// Setting `sequence.require_run_grant=true` makes the row mandatory.
     pub(crate) fn admission_gaps(&self) -> Vec<&str> {
         self.routes
             .iter()
@@ -102,6 +101,29 @@ impl RouteTable {
             })
             .map(|route| route.id.as_str())
             .collect()
+    }
+
+    /// Names the routes whose ledger admission row is optional. Called at
+    /// startup and whenever a new table is installed, so a route added at
+    /// runtime is reported within one refresh interval instead of at the next
+    /// restart. A table without gaps logs nothing.
+    pub(crate) fn warn_admission_gaps(&self) {
+        let gaps = self.admission_gaps();
+        if gaps.is_empty() {
+            return;
+        }
+
+        tracing::warn!(
+            routes = gaps.len(),
+            examples = %gaps
+                .iter()
+                .take(5)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", "),
+            "sequence routes do not require a run grant; ledger admission rows are optional. \
+             Set sequence.require_run_grant=true to make them mandatory."
+        );
     }
 
     /// Longest matching prefix wins, then the higher priority. Routes are
@@ -1316,6 +1338,15 @@ impl RouteRefresh {
         let installed = self.handle.replace_if_newer(table);
         self.handle.mark_refreshed();
 
+        // A route written through the admin API or the CLI lands here, not at
+        // startup. Warn on the snapshot that was actually installed so the
+        // optional-admission policy cannot drift silently between restarts.
+        if installed {
+            self.handle
+                .snapshot()
+                .warn_admission_gaps();
+        }
+
         Ok(installed)
     }
 
@@ -1406,6 +1437,38 @@ mod tests {
         let table = table(vec![gap, covered, no_sequence]);
 
         assert_eq!(table.admission_gaps(), vec!["gap"]);
+    }
+
+    #[test]
+    fn the_admission_warning_names_the_route_and_the_fix() {
+        let mut gap = row("gap", "/gap", &["POST"]);
+        gap.tool_policy = serde_json::json!({
+            "mode": "allow_list",
+            "roles": {"user": ["search"]},
+            "sequence": {"max_calls": 10}
+        });
+        let table = table(vec![gap]);
+
+        let logged = crate::testing::capture_warnings(|| table.warn_admission_gaps());
+
+        assert!(logged.contains("gap"), "route id is named: {logged}");
+        assert!(
+            logged.contains("require_run_grant"),
+            "the fix is named: {logged}"
+        );
+    }
+
+    #[test]
+    fn the_admission_warning_is_silent_when_every_route_requires_a_grant() {
+        let mut covered = row("covered", "/covered", &["POST"]);
+        covered.tool_policy = serde_json::json!({
+            "mode": "allow_list",
+            "roles": {"user": ["search"]},
+            "sequence": {"max_calls": 10, "require_run_grant": true}
+        });
+        let table = table(vec![covered]);
+
+        assert!(crate::testing::capture_warnings(|| table.warn_admission_gaps()).is_empty());
     }
 
     #[test]

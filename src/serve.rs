@@ -382,20 +382,7 @@ fn log_startup(config: &Config, routes: &RouteTableHandle) {
         "gateway ready"
     );
 
-    let admission_gaps = table.admission_gaps();
-    if !admission_gaps.is_empty() {
-        tracing::warn!(
-            routes = admission_gaps.len(),
-            examples = %admission_gaps
-                .iter()
-                .take(5)
-                .copied()
-                .collect::<Vec<_>>()
-                .join(", "),
-            "sequence routes do not require a run grant; ledger admission rows are optional. \
-             Set sequence.require_run_grant=true to make them mandatory."
-        );
-    }
+    table.warn_admission_gaps();
 
     for note in config.advisories() {
         tracing::warn!("{note}");
@@ -728,6 +715,34 @@ mod tests {
             "the alert rule and dashboard need histogram buckets, not a summary"
         );
         assert!(rendered.contains("le=\"0.025\""));
+    }
+
+    #[test]
+    fn admin_query_latency_is_exported_as_a_histogram() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .set_buckets(LATENCY_BUCKETS)
+            .expect("latency buckets")
+            .build_recorder();
+        let handle = recorder.handle();
+
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(
+                crate::metric_names::ADMIN_QUERY_DURATION_SECONDS,
+                "query" => "outcome_completeness"
+            )
+            .record(0.05);
+        });
+
+        let rendered = handle.render();
+        let bucket = format!(
+            "{}_bucket",
+            crate::metric_names::ADMIN_QUERY_DURATION_SECONDS
+        );
+        assert!(
+            rendered.contains(&bucket),
+            "the report cost must be a histogram, not a point in time"
+        );
+        assert!(rendered.contains("query=\"outcome_completeness\""));
     }
 
     #[test]

@@ -1491,11 +1491,22 @@ struct OutcomeQuery {
     settle_seconds: Option<u32>,
 }
 
+/// The report plus the one fact the database cannot answer: whether this
+/// deployment writes outcome rows at all.
+#[derive(Serialize)]
+struct OutcomeReport {
+    #[serde(flatten)]
+    report: super::outcomes::OutcomeCompleteness,
+    /// When false, every settled request reports as unknown because no audit
+    /// row is written. That is a configuration, not a measured loss.
+    audit_enabled: bool,
+}
+
 async fn ledger_outcomes(
     State(state): State<AdminState>,
     Extension(actor): Extension<Actor>,
     ApiQuery(query): ApiQuery<OutcomeQuery>,
-) -> Result<Json<super::outcomes::OutcomeCompleteness>, AppError> {
+) -> Result<Json<OutcomeReport>, AppError> {
     actor.require(AdminScope::AuditRead)?;
 
     if let Some(tenant) = &query.tenant {
@@ -1526,7 +1537,10 @@ async fn ledger_outcomes(
         )
         .await?;
 
-    Ok(Json(report))
+    Ok(Json(OutcomeReport {
+        report,
+        audit_enabled: state.system.audit_enabled(),
+    }))
 }
 
 #[derive(Serialize)]
@@ -2071,6 +2085,32 @@ mod scope_tests {
             reaches_service.status(),
             StatusCode::INTERNAL_SERVER_ERROR,
             "the scope check passed; the lazy test pool is the only failure"
+        );
+    }
+
+    #[test]
+    fn the_outcome_report_carries_the_audit_switch() {
+        let report = super::OutcomeReport {
+            report: super::super::outcomes::OutcomeCompleteness {
+                since: "2026-01-01T00:00:00Z".to_owned(),
+                until: "2026-01-01T01:00:00Z".to_owned(),
+                window_seconds: 3_600,
+                settle_seconds: 300,
+                settled_requests: 2,
+                pending_requests: 1,
+                known_outcomes: 1,
+                unknown_outcomes: 1,
+                unjoinable_calls: 0,
+            },
+            audit_enabled: false,
+        };
+
+        let json = serde_json::to_value(&report).expect("serialize");
+
+        assert_eq!(json["audit_enabled"], false);
+        assert_eq!(
+            json["settled_requests"], 2,
+            "the flattened report keeps its own fields"
         );
     }
 
