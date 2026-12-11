@@ -85,6 +85,25 @@ impl RouteTable {
         self.routes.len()
     }
 
+    /// Routes whose sequence policy evaluates admission but does not require a
+    /// run grant. Their ledger row is written only when the caller sends
+    /// `X-Run-Id`, so the durable admission record is optional in practice.
+    /// Startup names them; setting `sequence.require_run_grant=true` makes the
+    /// row mandatory.
+    pub(crate) fn admission_gaps(&self) -> Vec<&str> {
+        self.routes
+            .iter()
+            .filter(|route| {
+                route
+                    .tool_policy
+                    .sequence
+                    .as_ref()
+                    .is_some_and(|policy| !policy.require_run_grant)
+            })
+            .map(|route| route.id.as_str())
+            .collect()
+    }
+
     /// Longest matching prefix wins, then the higher priority. Routes are
     /// pre-sorted, so this is a scan over a usually tiny vector.
     ///
@@ -1362,6 +1381,31 @@ mod tests {
 
     fn table(rows: Vec<RouteRow>) -> RouteTable {
         RouteTable::compile(1, rows, &test_routing(), false).expect("valid route table")
+    }
+
+    #[test]
+    fn admission_gaps_name_sequence_routes_without_a_run_grant() {
+        let mut gap = row("gap", "/gap", &["POST"]);
+        gap.tool_policy = serde_json::json!({
+            "mode": "allow_list",
+            "roles": {"user": ["search"]},
+            "sequence": {"max_calls": 10}
+        });
+        let mut covered = row("covered", "/covered", &["POST"]);
+        covered.tool_policy = serde_json::json!({
+            "mode": "allow_list",
+            "roles": {"user": ["search"]},
+            "sequence": {"max_calls": 10, "require_run_grant": true}
+        });
+        let mut no_sequence = row("plain", "/plain", &["POST"]);
+        no_sequence.tool_policy = serde_json::json!({
+            "mode": "allow_list",
+            "roles": {"user": ["search"]}
+        });
+
+        let table = table(vec![gap, covered, no_sequence]);
+
+        assert_eq!(table.admission_gaps(), vec!["gap"]);
     }
 
     #[test]

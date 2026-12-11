@@ -449,6 +449,14 @@ no ledger row is written and no sequence policy is evaluated. The plain ledger w
 the retained rows and run state in Postgres. [ADR 0007](docs/adr/0007-call-ledger.md)
 describes the sequence and write path.
 
+To see whether admitted requests have an outcome row, run
+`api-gateway admin ledger outcomes --tenant acme --hours 24` or
+`GET /v1/ledger/outcomes` with `audit:read`. It joins the durable ledger to the
+audit row on `(tenant_id, request_id)` and reports known, pending, and unknown
+outcomes; `unjoinable` counts calls with no request id. The command exits
+non-zero on a gap, and the `/dashboard` audit card shows the last hour
+([ADR 0022](docs/adr/0022-outcome-completeness.md)).
+
 #### Signed ledger anchors
 
 `just anchor-day DATE=YYYY-MM-DD` signs the current head of each run touched on a closed

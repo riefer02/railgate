@@ -382,6 +382,21 @@ fn log_startup(config: &Config, routes: &RouteTableHandle) {
         "gateway ready"
     );
 
+    let admission_gaps = table.admission_gaps();
+    if !admission_gaps.is_empty() {
+        tracing::warn!(
+            routes = admission_gaps.len(),
+            examples = %admission_gaps
+                .iter()
+                .take(5)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", "),
+            "sequence routes do not require a run grant; ledger admission rows are optional. \
+             Set sequence.require_run_grant=true to make them mandatory."
+        );
+    }
+
     for note in config.advisories() {
         tracing::warn!("{note}");
     }
@@ -408,6 +423,7 @@ async fn start_admin(
         config.environment,
         config.admin.runtime_ops_url.clone(),
         config.admin.fleet_url.clone(),
+        config.data_audit.enabled,
     )?);
     let sampler = Arc::clone(&system);
     let app = admin::http::router(

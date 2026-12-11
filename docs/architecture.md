@@ -150,6 +150,9 @@ Rules checked by `scripts/check-architecture.sh`:
 - **`evidence` is a read-only projection.** It maps the audit read model into the
   cross-service envelope; it owns no state, writes nothing, and may read `audit`. The CLI
   is its only production caller; it must not grow into a second audit store.
+- **`admin::outcomes` is a read-only projection.** It joins `call_ledger` to
+  `data_audit_events` for the completeness report (ADR 0022); it owns no state and writes
+  nothing. The ledger and audit writers remain the only writers to their tables.
 
 The last two are review rules, not automated checks: keep them true in review.
 

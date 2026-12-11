@@ -148,6 +148,7 @@ async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_reten
             crate::config::AppEnvironment::Development,
             None,
             None,
+            false,
         )
         .expect("system health"),
     );

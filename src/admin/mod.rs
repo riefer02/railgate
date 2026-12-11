@@ -27,6 +27,7 @@ pub(crate) mod http;
 pub(crate) mod keys;
 pub(crate) mod ledger;
 pub(crate) mod ledger_anchors;
+pub(crate) mod outcomes;
 pub(crate) mod quality;
 pub(crate) mod routes;
 

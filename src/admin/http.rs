@@ -83,6 +83,7 @@ pub(crate) fn router(
         .route("/v1/audit", get(list_audit))
         .route("/v1/data-audit", get(list_data_audit))
         .route("/v1/runs/{run_id}/ledger", get(list_run_ledger))
+        .route("/v1/ledger/outcomes", get(ledger_outcomes))
         .route("/v1/ledger/corrections", post(correct_ledger))
         .route("/v1/ledger/corrections/{id}", get(ledger_correction))
         .route("/v1/accounting/attribution", get(attribution))
@@ -1034,6 +1035,7 @@ mod tests {
                 crate::config::AppEnvironment::Development,
                 None,
                 None,
+                false,
             )
             .expect("system health"),
         );
@@ -1479,6 +1481,54 @@ struct RunLedgerQuery {
     cursor: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct OutcomeQuery {
+    /// Omit for every tenant.
+    tenant: Option<String>,
+    /// Report window in hours (1-720, default 24).
+    hours: Option<u32>,
+    /// Age after which a request is judged (default 300).
+    settle_seconds: Option<u32>,
+}
+
+async fn ledger_outcomes(
+    State(state): State<AdminState>,
+    Extension(actor): Extension<Actor>,
+    ApiQuery(query): ApiQuery<OutcomeQuery>,
+) -> Result<Json<super::outcomes::OutcomeCompleteness>, AppError> {
+    actor.require(AdminScope::AuditRead)?;
+
+    if let Some(tenant) = &query.tenant {
+        if tenant.trim().is_empty() {
+            return Err(AppError::bad_request("tenant must not be blank"));
+        }
+        if tenant.len() > 128 {
+            return Err(AppError::bad_request("tenant must be at most 128 bytes"));
+        }
+    }
+    let hours = query.hours.unwrap_or(24);
+    if !(1..=720).contains(&hours) {
+        return Err(AppError::bad_request("hours must be between 1 and 720"));
+    }
+    let settle = query.settle_seconds.unwrap_or(300);
+    if settle > 86_400 {
+        return Err(AppError::bad_request(
+            "settle_seconds must be at most 86400",
+        ));
+    }
+
+    let report = state
+        .service
+        .outcome_completeness(
+            query.tenant.as_deref(),
+            Duration::hours(i64::from(hours)),
+            Duration::seconds(i64::from(settle)),
+        )
+        .await?;
+
+    Ok(Json(report))
+}
+
 #[derive(Serialize)]
 struct LedgerView {
     occurred_at: String,
@@ -1692,6 +1742,7 @@ mod scope_tests {
                 crate::config::AppEnvironment::Development,
                 None,
                 None,
+                false,
             )
             .expect("system health"),
         );
@@ -2021,6 +2072,43 @@ mod scope_tests {
             StatusCode::INTERNAL_SERVER_ERROR,
             "the scope check passed; the lazy test pool is the only failure"
         );
+    }
+
+    #[tokio::test]
+    async fn the_outcome_report_validates_the_window_and_scope() {
+        let auditor = scoped_router(&[("auditor", "auditor-token-0123", &["audit:read"])]);
+
+        for uri in [
+            "/v1/ledger/outcomes?tenant=",
+            "/v1/ledger/outcomes?hours=0",
+            "/v1/ledger/outcomes?hours=721",
+            "/v1/ledger/outcomes?settle_seconds=86401",
+        ] {
+            let response = auditor
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("authorization", "Bearer auditor-token-0123")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        }
+
+        let forbidden = scoped_router(&[("operator", "operator-token-0123", &["keys:write"])])
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/ledger/outcomes")
+                    .header("authorization", "Bearer operator-token-0123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

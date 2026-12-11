@@ -494,6 +494,18 @@ pub(crate) enum LedgerCommand {
         #[arg(long, requires = "run")]
         principal: Option<String>,
     },
+    /// Report admitted requests with and without a matching audit outcome
+    Outcomes {
+        /// Limit to one tenant; omit for every tenant.
+        #[arg(long)]
+        tenant: Option<String>,
+        /// Report window in hours (1-720).
+        #[arg(long, default_value_t = 24)]
+        hours: u32,
+        /// Age after which a request is judged; younger requests are pending.
+        #[arg(long, default_value_t = 300)]
+        settle_seconds: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1179,6 +1191,42 @@ async fn run_ledger_command(
     command: LedgerCommand,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match command {
+        LedgerCommand::Outcomes {
+            tenant,
+            hours,
+            settle_seconds,
+        } => {
+            if !(1..=720).contains(&hours) {
+                return Err("--hours must be between 1 and 720".into());
+            }
+            if settle_seconds > 86_400 {
+                return Err("--settle-seconds must be at most 86400".into());
+            }
+            let report = service
+                .outcome_completeness(
+                    tenant.as_deref(),
+                    Duration::hours(i64::from(hours)),
+                    Duration::seconds(i64::from(settle_seconds)),
+                )
+                .await?;
+            let scope = tenant.as_deref().map_or_else(
+                || "all tenants".to_owned(),
+                |tenant| format!("tenant `{tenant}`"),
+            );
+            println!("outcome completeness for {scope}, last {hours}h (settle {settle_seconds}s):");
+            println!("  settled requests:  {}", report.settled_requests);
+            println!("  known outcomes:    {}", report.known_outcomes);
+            println!(
+                "  unknown outcomes:  {} ({:.2}%)",
+                report.unknown_outcomes,
+                report.unknown_ratio() * 100.0
+            );
+            println!("  pending:           {}", report.pending_requests);
+            println!("  unjoinable calls:  {}", report.unjoinable_calls);
+            if !report.is_complete() {
+                return Err("outcome completeness has a gap: unknown or unjoinable calls".into());
+            }
+        }
         LedgerCommand::Verify {
             tenant,
             run,

@@ -189,7 +189,10 @@ must never be the only evidence that something did not happen.
 - The gateway persists control-plane audit events in its hash chain. Data-plane
   audit takes a bounded best-effort path. Opted-in call ledgers write synchronously,
   and a separately retained signed manifest verifies covered runs.
-  [Call-ledger anchors](ledger-anchors.md)
+  `admin ledger outcomes` and the dashboard audit card join the ledger to the audit
+  row and report known, pending, unknown, and unjoinable outcomes.
+  [Call-ledger anchors](ledger-anchors.md) ·
+  [Outcome completeness](adr/0022-outcome-completeness.md)
 - The runtime commits job state transitions and approval events to its Postgres
   journal. Seal the required windows before retention and hold the archive and its
   pin outside the database. [Runtime evidence archive](record-note-tool.md#seal-and-verify-runtime-evidence)

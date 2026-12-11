@@ -66,6 +66,11 @@ versions follow [Semantic Versioning](https://semver.org).
   stopped writer. A six-hour 0.1% loss budget, an alert, and
   [ADR 0021](docs/adr/0021-call-outcomes-and-audit-loss.md) state the contract:
   a missing audit row means the outcome is unknown, not successful.
+- An outcome-completeness report (`admin ledger outcomes`,
+  `GET /v1/ledger/outcomes`, and the dashboard audit card) joins durable
+  admission to the best-effort audit row and separates known, pending, unknown,
+  and unjoinable. Startup warns for sequence routes that do not require a run
+  grant ([ADR 0022](docs/adr/0022-outcome-completeness.md)).
 
 ### Changed
 

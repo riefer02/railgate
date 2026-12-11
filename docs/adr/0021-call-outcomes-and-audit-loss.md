@@ -91,6 +91,10 @@ change. Per-call data is a different volume class.
   for the other.
 - A dropped audit row is an unknown outcome, not a success. The runbook says so
   and the alert names the loss ratio.
+- [ADR 0022](0022-outcome-completeness.md) measures the remaining gap: it joins
+  the durable ledger to the audit row and reports admitted requests with a
+  known, pending, or unknown outcome. It deliberately does not add the
+  synchronous outcome write.
 - A route whose contract requires durable outcomes cannot get them from config.
   It needs a ledger extension: an outcome row linked to the admission row, in
   the same per-run chain, written after the response completes. That is a new
