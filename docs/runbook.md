@@ -236,6 +236,39 @@ one run are serialized in-process, so a burst of parallel calls with the same
 CAS remains the cross-replica guard. The ledger answers admission, not outcome:
 it is written before dispatch.
 
+### Check admission and outcome completeness
+
+On a route where admission evidence must be mandatory, set
+`sequence.require_run_grant=true` in the tool policy. Every tool call then needs a
+valid issuer-signed `railgate_run_id`, so no caller can skip the ledger by omitting
+`X-Run-Id`. Startup warns for every sequence route that has not set it.
+
+The gateway compares durable admission with the best-effort outcome row:
+
+```bash
+api-gateway admin ledger outcomes --tenant acme --hours 24 --settle-seconds 300
+# outcome completeness for tenant `acme`, last 24h (settle 300s):
+#   settled requests:  10000
+#   known outcomes:    9997
+#   unknown outcomes:  3 (0.03%)
+#   pending:           2
+#   unjoinable calls:  0
+```
+
+The command exits non-zero when `unknown` or `unjoinable` is non-zero, so it can
+gate a periodic check. `GET /v1/ledger/outcomes?tenant=acme&hours=24&settle_seconds=300`
+returns the same JSON with the `audit:read` scope. The `/dashboard` audit card shows
+the same report for the last hour and caches it for a minute. It also shows an
+`Admission optional routes` count: those sequence routes do not require a run grant,
+so their ledger rows are only written when the caller sends `X-Run-Id`.
+
+The report joins `call_ledger` to `data_audit_events` on `(tenant_id, request_id)`.
+`pending` is younger than the settle window and may still be in flight; `unknown`
+means an admitted request with no audit row; `unjoinable` counts ledger calls with
+no request id. It is a per-request view: a batch is one outcome for several calls.
+Domain success is still the runtime's job state and evidence, not this report
+([ADR 0022](adr/0022-outcome-completeness.md)).
+
 Runtime approvals are not in the gateway database. Migration `0010_approvals` rejects
 updates, and every approval row references `jobs` with `ON DELETE CASCADE`. A terminal
 job is kept until both `RUNTIME_JOB_RETENTION_DAYS` and `RUNTIME_APPROVAL_RETENTION_DAYS`

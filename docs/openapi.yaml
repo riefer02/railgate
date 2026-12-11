@@ -702,6 +702,52 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /v1/ledger/outcomes:
+    get:
+      tags: [audit]
+      summary: Report admitted requests with and without an audit outcome
+      description: |
+        Requires `audit:read`. Joins the durable call ledger to the best-effort
+        data audit on `(tenant_id, request_id)`. `settled_requests` is the
+        denominator; requests younger than `settle_seconds` are `pending`.
+        `unknown_outcomes` counts settled requests with no audit row, and
+        `unjoinable_calls` counts ledger calls with no request id.
+      parameters:
+        - name: tenant
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          description: Omit for every tenant.
+        - name: hours
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 720
+            default: 24
+        - name: settle_seconds
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 86400
+            default: 300
+      responses:
+        "200":
+          description: The completeness report for the window
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OutcomeCompleteness"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /v1/ledger/corrections:
     post:
       tags: [audit]
@@ -1174,6 +1220,49 @@ components:
         next_cursor:
           type: [string, "null"]
           description: Pass as `cursor` for the next page; null when the listing ends.
+    OutcomeCompleteness:
+      type: object
+      required:
+        - since
+        - until
+        - window_seconds
+        - settle_seconds
+        - settled_requests
+        - pending_requests
+        - known_outcomes
+        - unknown_outcomes
+        - unjoinable_calls
+      properties:
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        window_seconds:
+          type: integer
+          minimum: 1
+        settle_seconds:
+          type: integer
+          minimum: 0
+        settled_requests:
+          type: integer
+          minimum: 0
+          description: Admitted requests old enough to judge; the ratio denominator.
+        pending_requests:
+          type: integer
+          minimum: 0
+          description: Admitted requests younger than the settle window.
+        known_outcomes:
+          type: integer
+          minimum: 0
+        unknown_outcomes:
+          type: integer
+          minimum: 0
+        unjoinable_calls:
+          type: integer
+          minimum: 0
+          description: Ledger calls without a request id, so they cannot be joined.
     LedgerEntry:
       type: object
       required:

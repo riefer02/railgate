@@ -20,7 +20,7 @@ use serde::Serialize;
 use sqlx::Row as _;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::{AdminError, AdminService};
+use super::{AdminError, AdminService, outcomes::OutcomeCompleteness};
 use crate::{
     config::AppEnvironment,
     metric_names,
@@ -194,10 +194,17 @@ pub(crate) struct SystemHealth {
     fleet_url: Option<String>,
     traffic: Mutex<TrafficTracker>,
     inventory: Mutex<Option<(Instant, Inventory)>>,
+    audit_enabled: bool,
+    /// Cached because the dashboard polls every few seconds and this report
+    /// scans a time window; one query per minute is enough for a health card.
+    outcomes: Mutex<Option<(Instant, OutcomeCompleteness)>>,
 }
 
 const TRAFFIC_WINDOW: Duration = Duration::from_secs(300);
 const TRAFFIC_MAX_SAMPLES: usize = 32;
+const OUTCOME_TTL: Duration = Duration::from_secs(60);
+const OUTCOME_WINDOW: time::Duration = time::Duration::seconds(3_600);
+const OUTCOME_SETTLE: time::Duration = time::Duration::seconds(300);
 
 /// A small, process-local sample of the cumulative request and histogram
 /// counters. It exists so the dashboard can answer "what happened in the last
@@ -317,6 +324,7 @@ impl SystemHealth {
         environment: AppEnvironment,
         runtime_ops_url: Option<String>,
         fleet_url: Option<String>,
+        audit_enabled: bool,
     ) -> Result<Self, String> {
         let runtime = runtime_ops_url
             .clone()
@@ -333,6 +341,8 @@ impl SystemHealth {
             fleet_url,
             traffic: Mutex::new(TrafficTracker::default()),
             inventory: Mutex::new(None),
+            audit_enabled,
+            outcomes: Mutex::new(None),
         })
     }
 
@@ -345,6 +355,13 @@ impl SystemHealth {
             .breakers
             .unhealthy_upstreams();
         let inventory = self.inventory(&readiness).await;
+        let outcomes = self.outcome_completeness().await;
+        let admission_gaps = self
+            .state
+            .routes
+            .snapshot()
+            .admission_gaps()
+            .len();
         let runtime = match &self.runtime {
             Some(probe) => Some(probe.probe().await),
             None => None,
@@ -384,7 +401,12 @@ impl SystemHealth {
             self.routes_check(),
             self.authentication_check(&metrics),
             self.upstreams_check(&metrics, &unhealthy_upstreams, inventory.as_ref()),
-            Self::governance_check(&metrics),
+            Self::governance_check(
+                &metrics,
+                outcomes.as_ref(),
+                self.audit_enabled,
+                admission_gaps,
+            ),
             traffic_check(&traffic),
             self.runtime_check(runtime.as_ref()),
         ];
@@ -719,7 +741,52 @@ impl SystemHealth {
         }
     }
 
-    fn governance_check(metrics: &MetricsSnapshot) -> Check {
+    /// Admission is durable; the outcome row is best-effort. Compare the two
+    /// over a short window and cache it so the five-second dashboard poll does
+    /// not become a five-second database query.
+    async fn outcome_completeness(&self) -> Option<OutcomeCompleteness> {
+        if !self.audit_enabled {
+            return None;
+        }
+
+        {
+            let cache = self
+                .outcomes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((at, report)) = cache.as_ref()
+                && at.elapsed() < OUTCOME_TTL
+            {
+                return Some(report.clone());
+            }
+        }
+
+        match self
+            .service
+            .outcome_completeness(None, OUTCOME_WINDOW, OUTCOME_SETTLE)
+            .await
+        {
+            Ok(report) => {
+                let mut cache = self
+                    .outcomes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *cache = Some((Instant::now(), report.clone()));
+                Some(report)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "outcome completeness query failed");
+                None
+            }
+        }
+    }
+
+    fn governance_check(
+        metrics: &MetricsSnapshot,
+        outcomes: Option<&OutcomeCompleteness>,
+        audit_enabled: bool,
+        admission_gaps: usize,
+    ) -> Check {
         let chain_breaks = metrics.total(metric_names::LEDGER_CHAIN_BREAKS_TOTAL);
         let ledger_write_failures = metrics.total(metric_names::LEDGER_WRITE_FAILURES_TOTAL);
         // Backpressure is a loss-budget event, not a stopped writer. The two
@@ -747,10 +814,44 @@ impl SystemHealth {
             || ledger_write_failures > 0.0
             || audit_dropped_closed > 0.0
             || outbox_dead_lettered > 0.0;
-        let degraded = outbox_pending > 100.0
+        let mut degraded = outbox_pending > 100.0
             || admin_audit_write_failures > 0.0
             || audit_write_failures > 0.0
             || audit_dropped_full > 0.0;
+
+        let mut outcome_facts = Vec::new();
+        if audit_enabled {
+            match outcomes {
+                Some(report) => {
+                    degraded |= !report.is_complete();
+                    outcome_facts.push(fact(
+                        "Settled requests",
+                        report.settled_requests.to_string(),
+                    ));
+                    outcome_facts.push(fact("Known outcomes", report.known_outcomes.to_string()));
+                    outcome_facts.push(Fact {
+                        label: "Unknown outcomes",
+                        value: report.unknown_outcomes.to_string(),
+                        tone: (report.unknown_outcomes > 0).then_some(Status::Degraded),
+                    });
+                    outcome_facts.push(fact(
+                        "Pending outcomes",
+                        report.pending_requests.to_string(),
+                    ));
+                    outcome_facts.push(Fact {
+                        label: "Unjoinable calls",
+                        value: report.unjoinable_calls.to_string(),
+                        tone: (report.unjoinable_calls > 0).then_some(Status::Degraded),
+                    });
+                }
+                None => {
+                    degraded = true;
+                    outcome_facts.push(fact("Outcome completeness", "unavailable".to_owned()));
+                }
+            }
+        } else {
+            outcome_facts.push(fact("Outcome completeness", "audit disabled".to_owned()));
+        }
 
         let (status, summary) = if critical {
             (
@@ -763,48 +864,59 @@ impl SystemHealth {
             (Status::Ok, "Audit and ledger intact".to_owned())
         };
 
+        let mut facts = vec![
+            fact_flag("Ledger chain breaks", chain_breaks, Status::Critical),
+            fact_flag(
+                "Ledger write failures",
+                ledger_write_failures,
+                Status::Critical,
+            ),
+            fact_flag("Audit queue drops", audit_dropped_full, Status::Degraded),
+            fact_flag(
+                "Audit writer stopped",
+                audit_dropped_closed,
+                Status::Critical,
+            ),
+            fact_flag(
+                "Audit write failures",
+                audit_write_failures,
+                Status::Degraded,
+            ),
+            fact_flag(
+                "Admin audit write failures",
+                admin_audit_write_failures,
+                Status::Degraded,
+            ),
+            Fact {
+                label: "Outbox pending",
+                value: format!("{outbox_pending:.0}"),
+                tone: (outbox_pending > 100.0).then_some(Status::Degraded),
+            },
+            fact_flag(
+                "Outbox dead-lettered",
+                outbox_dead_lettered,
+                Status::Critical,
+            ),
+        ];
+        facts.extend(outcome_facts);
+        facts.push(Fact {
+            label: "Admission optional routes",
+            value: admission_gaps.to_string(),
+            tone: (admission_gaps > 0).then_some(Status::Degraded),
+        });
+
         Check {
             id: "governance",
             title: "Audit and ledger",
             status,
             summary,
             note: Some(
-                "Counters marked \"since start\" reset when this replica restarts".to_owned(),
+                "Counters marked \"since start\" reset when this replica restarts. Outcome \
+                 completeness uses the last hour and excludes requests younger than the settle \
+                 window."
+                    .to_owned(),
             ),
-            facts: vec![
-                fact_flag("Ledger chain breaks", chain_breaks, Status::Critical),
-                fact_flag(
-                    "Ledger write failures",
-                    ledger_write_failures,
-                    Status::Critical,
-                ),
-                fact_flag("Audit queue drops", audit_dropped_full, Status::Degraded),
-                fact_flag(
-                    "Audit writer stopped",
-                    audit_dropped_closed,
-                    Status::Critical,
-                ),
-                fact_flag(
-                    "Audit write failures",
-                    audit_write_failures,
-                    Status::Degraded,
-                ),
-                fact_flag(
-                    "Admin audit write failures",
-                    admin_audit_write_failures,
-                    Status::Degraded,
-                ),
-                Fact {
-                    label: "Outbox pending",
-                    value: format!("{outbox_pending:.0}"),
-                    tone: (outbox_pending > 100.0).then_some(Status::Degraded),
-                },
-                fact_flag(
-                    "Outbox dead-lettered",
-                    outbox_dead_lettered,
-                    Status::Critical,
-                ),
-            ],
+            facts,
         }
     }
 
@@ -1269,22 +1381,62 @@ mod tests {
             "gateway_data_audit_dropped_total{reason=\"full\"} 4\n\
              gateway_data_audit_events_total 996\n",
         );
-        let check = SystemHealth::governance_check(&full);
+        let check = SystemHealth::governance_check(&full, None, false, 0);
         assert_eq!(check.status, Status::Degraded, "{}", check.summary);
 
         let write_failures = MetricsSnapshot::parse(
             "gateway_data_audit_write_failures_total 2\n\
              gateway_data_audit_events_total 998\n",
         );
-        let check = SystemHealth::governance_check(&write_failures);
+        let check = SystemHealth::governance_check(&write_failures, None, false, 0);
         assert_eq!(check.status, Status::Degraded, "{}", check.summary);
 
         let closed = MetricsSnapshot::parse(
             "gateway_data_audit_dropped_total{reason=\"closed\"} 1\n\
              gateway_data_audit_events_total 999\n",
         );
-        let check = SystemHealth::governance_check(&closed);
+        let check = SystemHealth::governance_check(&closed, None, false, 0);
         assert_eq!(check.status, Status::Critical, "{}", check.summary);
+    }
+
+    #[test]
+    fn unknown_outcomes_degrade_the_governance_card() {
+        let report = OutcomeCompleteness {
+            since: String::new(),
+            until: String::new(),
+            window_seconds: 3_600,
+            settle_seconds: 300,
+            settled_requests: 100,
+            pending_requests: 2,
+            known_outcomes: 99,
+            unknown_outcomes: 1,
+            unjoinable_calls: 0,
+        };
+
+        let check =
+            SystemHealth::governance_check(&MetricsSnapshot::parse(""), Some(&report), true, 0);
+        assert_eq!(check.status, Status::Degraded, "{}", check.summary);
+        assert!(check.facts.iter().any(|fact| {
+            fact.label == "Unknown outcomes"
+                && fact.value == "1"
+                && fact.tone == Some(Status::Degraded)
+        }));
+
+        let complete = OutcomeCompleteness {
+            settled_requests: 100,
+            pending_requests: 0,
+            known_outcomes: 100,
+            unknown_outcomes: 0,
+            ..report
+        };
+        let check =
+            SystemHealth::governance_check(&MetricsSnapshot::parse(""), Some(&complete), true, 2);
+        assert_eq!(check.status, Status::Ok, "{}", check.summary);
+        assert!(check.facts.iter().any(|fact| {
+            fact.label == "Admission optional routes"
+                && fact.value == "2"
+                && fact.tone == Some(Status::Degraded)
+        }));
     }
 
     #[test]
