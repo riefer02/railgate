@@ -1028,6 +1028,7 @@ direction.
 | `just mcp-stub` | Runs a local MCP upstream on `127.0.0.1:18100` |
 | `just mcp-route` | Registers `/mcp` with a `search_tickets` allow-list |
 | `just db-up` / `just db-up-runtime` / `just db-down` / `just db-logs` | Local Postgres; `db-up-runtime` creates the runtime's separate database |
+| `just db-clean-runtime` | Drops `runtime_test_*` schemas an interrupted database test run left behind |
 | `just docker-prune` | Reclaims dangling images and the shared build cache left by throwaway stacks; named volumes, including local Postgres, are untouched |
 
 Every browser page is TypeScript in `web/src`, compiled to a checked-in IIFE: the system

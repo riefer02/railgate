@@ -22,6 +22,9 @@ Delete anything a linter, test, or type already enforces. No repo tours.
   the gateway gate does not build it. The runtime DB test needs `just test-db-runtime`
   and `RUNTIME_DATABASE_URL`.
 - `just test-migrations-runtime` — every runtime up/down migration in a throwaway schema.
+- `just db-clean-runtime` — drop `runtime_test_*` schemas an interrupted database test run
+  left behind. Clean runs remove their own; do not leave throwaway schemas or compose
+  volumes to accumulate.
 - `just schema-check` — JSON Schema and both OpenAPI documents (cached venv in `.local/`).
 - `just check-all` — both Rust gates plus `schema-check`, when one command will do.
 - `just test` — tests. Postgres tests run only when `DATABASE_URL` is set; start it with `just db-up`.
