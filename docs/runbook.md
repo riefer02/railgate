@@ -262,8 +262,9 @@ The command exits non-zero when `unknown` or `unjoinable` is non-zero, so it can
 gate a periodic check. `GET /v1/ledger/outcomes?tenant=acme&hours=24&settle_seconds=300`
 returns the same JSON with the `audit:read` scope, plus `audit_enabled`: with
 `DATA_AUDIT_ENABLED=false` no outcome row is written, so every settled request
-reports as unknown and that field says why. The CLI prints the same caveat when
-nothing matched. The `/dashboard` audit card shows
+reports as unknown and that field says why. Production refuses to start with
+audit off, so that field is `false` only in development. The CLI prints the same
+caveat when nothing matched. The `/dashboard` audit card shows
 the same report for the last hour and caches it for a minute. It also shows an
 `Admission optional routes` count: those sequence routes do not require a run grant,
 so their ledger rows are only written when the caller sends `X-Run-Id`.
@@ -284,8 +285,9 @@ crashes, and queue drops, so run the report before treating it as loss.
 row can never be joined to an outcome, so it is a code-path defect rather than
 loss, and the CLI exits non-zero on it too. The gauges are global: aggregate
 with `max by ()`, never `sum`, because identical per-replica values must not
-add up. With `DATA_AUDIT_ENABLED=false` the completeness series do not exist
-and `gateway_data_audit_enabled` is `0`.
+add up. In development with `DATA_AUDIT_ENABLED=false` the completeness series
+do not exist and `gateway_data_audit_enabled` is `0`; production does not start
+with audit off.
 
 Runtime approvals are not in the gateway database. Migration `0010_approvals` rejects
 updates, and every approval row references `jobs` with `ON DELETE CASCADE`. A terminal

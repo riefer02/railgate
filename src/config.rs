@@ -882,8 +882,19 @@ impl Config {
 
         let oauth = oauth_config(source, &environment, &mut problems);
 
+        let data_audit_enabled = boolean_or(source, "DATA_AUDIT_ENABLED", true, &mut problems);
+        // Production promises per-call evidence. An unaudited production
+        // deployment would make every outcome report vacuous, so it is a
+        // configuration error rather than an advisory.
+        if environment.is_production() && !data_audit_enabled {
+            problems.push(
+                "DATA_AUDIT_ENABLED=false: production must audit the data plane per call"
+                    .to_owned(),
+            );
+        }
+
         let data_audit = DataAuditConfig {
-            enabled: boolean_or(source, "DATA_AUDIT_ENABLED", true, &mut problems),
+            enabled: data_audit_enabled,
             queue_capacity: number_or(
                 source,
                 "DATA_AUDIT_QUEUE_CAPACITY",
@@ -2631,6 +2642,36 @@ mod tests {
             error
                 .to_string()
                 .contains("OTEL_TRACES_SAMPLER_ARG")
+        );
+    }
+
+    #[test]
+    fn production_requires_data_audit() {
+        let mut values = valid_production();
+        values.insert("DATA_AUDIT_ENABLED".to_owned(), "false".to_owned());
+
+        let error = Config::from_source(&values).expect_err("invalid config");
+
+        assert!(
+            error
+                .to_string()
+                .contains("DATA_AUDIT_ENABLED=false")
+        );
+    }
+
+    #[test]
+    fn development_may_disable_data_audit_with_an_advisory() {
+        let mut values = valid_development();
+        values.insert("DATA_AUDIT_ENABLED".to_owned(), "false".to_owned());
+
+        let config = Config::from_source(&values).expect("development config");
+
+        assert!(!config.data_audit.enabled);
+        assert!(
+            config
+                .advisories()
+                .iter()
+                .any(|note| note.contains("DATA_AUDIT_ENABLED=false"))
         );
     }
 
