@@ -917,6 +917,25 @@ its approval export or event feed, or use its downstream data grants.
 Verify gateway administration, direct database readers, archive distribution,
 and target grant assignment separately before sharing the deployment.
 
+### What the shared-deployment boundary covers
+
+| Boundary | Evidence |
+| --- | --- |
+| The same subject in two tenants | `runtime/src/api/tests.rs` `a_job_is_visible_only_inside_its_tenant_even_for_the_same_subject`: tenants `acme` and `other` both carry subject `user-1`, and the job is visible only inside its tenant |
+| Another subject in the same tenant | `a_job_is_not_readable_by_another_subject_in_the_same_tenant` |
+| A foreign tenant reading, cancelling, or deciding | `just staging-proof`: the foreign tenant gets `404` for the job, its approvals, and its decision |
+| An approver acting across customers inside one tenant | `just staging-proof`: the `customer-b` approver reads and decides the `customer-a` requester's job |
+| Approval export and event-feed scope | `just staging-proof`: both contain only the caller's job |
+| An unlisted tenant's token | `just staging-proof`: the runtime answers `401` |
+| The downstream connector partition | `just staging-proof`: a job from another customer or tenant fails with `connector_failed`, "outside the connector data partition" |
+| The shared-operation acknowledgement | `runtime/src/config/tests.rs` `multiple_runtime_tenants_require_explicit_acknowledgement`: multiple tenants require `RUNTIME_ALLOW_SHARED_DEPLOYMENT=true`, and the flag without an allowlist is rejected |
+| Archive and direct database readers | Operator boundary: the evidence export role can read every tenant's rows by grant. Keep it private to the archive job and never distribute it to tenants; the API's approval feed and export are the tenant-scoped paths. |
+
+Last verification: 2026-12-11, `just staging-proof` on `main`: Keycloak tenant
+boundaries held for jobs, approvals, and approval evidence; exchange and
+PostgREST tenant and customer isolation passed; the reference job and the
+connector partition guard passed.
+
 Drain or cancel a tenant's admitted jobs before removing it from the list.
 The allowlist applies to API callers. Workers can still process already
 admitted work, and evidence stays in the database until its retention period.
