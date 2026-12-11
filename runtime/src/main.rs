@@ -26,6 +26,22 @@ use api_runtime::{
     engine, evidence, metric_names, observability, ops, store, worker,
 };
 
+/// A dense pod runs many slots on a small pool (ADR 0020). Sampling the pool
+/// makes saturation visible directly instead of inferring it from latency.
+fn spawn_pool_probe(pool: sqlx::PgPool) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let size = pool.size();
+            let idle = u32::try_from(pool.num_idle()).unwrap_or(0);
+            metrics::gauge!(metric_names::DB_POOL_SIZE).set(f64::from(size));
+            metrics::gauge!(metric_names::DB_POOL_IN_USE).set(f64::from(size.saturating_sub(idle)));
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
@@ -91,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store::postgres::PgJobStore::verify_schema(&pool).await?;
     }
 
+    let pool_probe = pool.clone();
     let jobs_concrete = Arc::new(
         store::postgres::PgJobStore::with_tenant_job_limit(pool.clone(), config.tenant_job_limit)
             .with_tenant_running_limit(config.tenant_running_limit),
@@ -215,6 +232,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| format!("could not configure claim metrics: {error}"))?
         .install_recorder()
         .map_err(|error| format!("could not install metrics: {error}"))?;
+
+    spawn_pool_probe(pool_probe);
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let heartbeat = worker::Heartbeat::new();

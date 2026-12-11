@@ -301,12 +301,29 @@ fn invalid_numbers_and_an_empty_audience_are_rejected() {
     );
 
     let mut pairs = base();
-    pairs.push(("RUNTIME_WORKER_CONCURRENCY", "8"));
+    pairs.push(("RUNTIME_WORKER_CONCURRENCY", "64"));
     pairs.push(("RUNTIME_DB_MAX_CONNECTIONS", "8"));
+    assert!(
+        Config::from_source(source(&pairs)).is_ok(),
+        "concurrent jobs wait on the pool; they do not each hold a connection"
+    );
+
+    let mut pairs = base();
+    pairs.push(("RUNTIME_WORKER_CONCURRENCY", "64"));
+    pairs.push(("RUNTIME_DB_MAX_CONNECTIONS", "4"));
     assert_eq!(
         Config::from_source(source(&pairs)).unwrap_err(),
         ConfigError::Invalid("RUNTIME_DB_MAX_CONNECTIONS"),
-        "the pool must leave a connection for the API"
+        "64 slots on a pool of 4 exceeds the eight-to-one bound"
+    );
+
+    let mut pairs = base();
+    pairs.push(("RUNTIME_WORKER_CONCURRENCY", "16"));
+    pairs.push(("RUNTIME_DB_MAX_CONNECTIONS", "1"));
+    assert_eq!(
+        Config::from_source(source(&pairs)).unwrap_err(),
+        ConfigError::Invalid("RUNTIME_DB_MAX_CONNECTIONS"),
+        "the pool floor is two connections"
     );
 
     let mut pairs = base();

@@ -11,6 +11,10 @@ pub const JOBS_CLAIMED_TOTAL: &str = "runtime_jobs_claimed_total";
 /// into a scan, and the histogram shows it while throughput still looks fine.
 pub const CLAIM_SECONDS: &str = "runtime_claim_seconds";
 pub const CLAIM_ATTEMPTS_TOTAL: &str = "runtime_claim_attempts_total";
+/// A dense pod runs many slots on a small pool (ADR 0020); these gauges make
+/// the ratio observable instead of inferring it from latency.
+pub const DB_POOL_SIZE: &str = "runtime_db_pool_size";
+pub const DB_POOL_IN_USE: &str = "runtime_db_pool_in_use";
 /// Claims sit at milliseconds until they do not. The bucket boundary at 50 ms
 /// is the operator's prompt: above it, idle workers are doing queue work.
 pub const CLAIM_DURATION_BUCKETS: &[f64] = &[
@@ -61,6 +65,8 @@ pub const ALL: &[&str] = &[
     JOBS_CLAIMED_TOTAL,
     CLAIM_SECONDS,
     CLAIM_ATTEMPTS_TOTAL,
+    DB_POOL_SIZE,
+    DB_POOL_IN_USE,
     JOBS_SUCCEEDED_TOTAL,
     JOBS_FAILED_TOTAL,
     JOBS_RETRIED_TOTAL,

@@ -88,7 +88,7 @@ read the completion feed using a separate read-only credential for accounting.
 | `RUNTIME_CONNECTOR_TIMEOUT_MS` | `30000` | Per-request timeout before the worker timeout |
 | `RUNTIME_WORKER_ID` | `runtime-<pid>` | Lease owner shown in the database |
 | `RUNTIME_WORKER_CONCURRENCY` | `4` | Jobs executed concurrently per process |
-| `RUNTIME_DB_MAX_CONNECTIONS` | `10` | Pool size; must exceed the worker concurrency |
+| `RUNTIME_DB_MAX_CONNECTIONS` | `10` | Pool size; at least 2, and at least one per eight concurrent jobs. A job does not hold a connection while the connector or provider runs |
 | `RUNTIME_TENANT_JOB_LIMIT` | `1000` | Maximum queued, delayed, running, and approval-waiting jobs combined per tenant, shared across replicas. Use the same value on all replicas. Replays still work at capacity. |
 | `RUNTIME_TENANT_RUNNING_LIMIT` | `4` or the lower admission cap | Maximum running jobs per tenant across replicas. Use the same value everywhere and keep it below the total worker slots to reserve capacity for other tenants. |
 | `RUNTIME_WORKER_IDLE_MS` | `1000` | Idle sleep between queue polls; jittered |

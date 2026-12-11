@@ -50,6 +50,9 @@ struct BenchConfig {
     /// Mirror the worker's retry ramp (50 ms doubling to `idle`) instead of a
     /// fixed sleep, so the bench can show what the backoff change buys.
     adaptive: bool,
+    /// 0 keeps the default (workers + 8). A small pool against many workers
+    /// models a pod whose concurrent jobs share one database pool.
+    pool_size: u32,
 }
 
 #[derive(Default)]
@@ -91,6 +94,7 @@ fn parse(args: &[String]) -> Result<BenchConfig, Box<dyn std::error::Error>> {
         adaptive: args
             .iter()
             .any(|arg| arg == "--adaptive"),
+        pool_size: u32::try_from(value(args, "--pool-size", 0)?)?,
     })
 }
 
@@ -304,6 +308,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.hold.as_millis(),
         config.idle.as_millis(),
         config.adaptive,
+    );
+    println!(
+        "pool: {}",
+        if config.pool_size > 0 {
+            config.pool_size
+        } else {
+            u32::try_from(config.workers + 8)
+                .unwrap_or(64)
+                .min(100)
+        }
     );
 
     let counters = Arc::new(Counters::default());

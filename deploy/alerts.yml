@@ -311,6 +311,18 @@ groups:
           summary: "Runtime claim attempts are slow"
           description: "Claim p99 is above 50 ms for 10 minutes. Check queued backlog size, tenant saturation, and worker count; see ADR 0019."
 
+      # A dense pod (many concurrent jobs, small pool) is a supported shape
+      # only while connections are available for renewals and the API. The
+      # ratio, not the connection count, is the signal (ADR 0020).
+      - alert: RuntimeDbPoolSaturated
+        expr: max by (instance) (runtime_db_pool_in_use / runtime_db_pool_size) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Runtime database pool is nearly exhausted"
+          description: "More than 90% of the pool has been in use for 5 minutes. Check slow statements before raising RUNTIME_DB_MAX_CONNECTIONS."
+
       # Empty claims are normal on an idle fleet. Empty claims dominating
       # *while a backlog exists* mean workers cannot take the work they see:
       # tenant slots are full or the claim candidate is contended.

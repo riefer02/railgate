@@ -7,6 +7,13 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- Runtime pod density: `RUNTIME_DB_MAX_CONNECTIONS` no longer has to exceed
+  `RUNTIME_WORKER_CONCURRENCY`. A running job holds a connection only for a
+  statement, so the check now requires at least two connections and at least one
+  per eight concurrent jobs. A 64-slot pod can run on a pool of 8, which changes
+  a 1,000-job fleet from ~250 pods and ~1,250 connections to 16 pods and 128
+  connections. [ADR 0020](docs/adr/0020-concurrency-costs-pool-wait.md) records
+  the measurement.
 - Runtime claim attempts export `runtime_claim_seconds` (millisecond buckets)
   and `runtime_claim_attempts_total{outcome}`, with alerts for claim latency and
   for empty claims that dominate while a backlog exists. The claim now selects
