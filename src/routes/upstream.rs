@@ -491,7 +491,7 @@ async fn apply_tool_policy(
                         request_bytes: Some(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
                     };
 
-                    match ledger::record_calls(&state.db, policy, &context, &calls).await {
+                    match record_run_calls(state, policy, &context, &calls).await {
                         Ok(decisions) => decisions,
                         Err(error) => {
                             tracing::warn!(%error, "call ledger write failed; denying request");
@@ -501,6 +501,7 @@ async fn apply_tool_policy(
                                     LedgerError::Store(_) => "store",
                                     LedgerError::Contention => "contention",
                                     LedgerError::NotFound(_) => "not_found",
+                                    LedgerError::Timeout => "timeout",
                                 },
                             )
                             .increment(1);
@@ -900,6 +901,24 @@ fn denial_response(batch: bool, denials: Vec<serde_json::Value>) -> Response {
         Body::from(mcp::denial_array_body(batch, &denials)),
     )
         .into_response()
+}
+
+/// One place applies the configured ledger acquire bound, so the policy
+/// handler does not have to know about the pool's timeout policy.
+async fn record_run_calls(
+    state: &AppState,
+    policy: &mcp::SequencePolicy,
+    context: &LedgerContext,
+    calls: &[LedgerCall],
+) -> Result<Vec<LedgerDecision>, LedgerError> {
+    ledger::record_calls_within(
+        &state.db,
+        policy,
+        context,
+        calls,
+        state.ledger_acquire_timeout,
+    )
+    .await
 }
 
 /// Fail closed when the ledger cannot produce one decision per call. Both the

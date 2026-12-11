@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use sqlx::{PgPool, Postgres, QueryBuilder, Row as _};
+use sqlx::{Acquire as _, PgPool, Postgres, QueryBuilder, Row as _};
 use time::OffsetDateTime;
 
 use crate::mcp::{SequencePolicy, SequenceRule, tool_pattern_matches};
@@ -163,6 +163,10 @@ pub(crate) enum LedgerError {
     NotFound(String),
     #[error("ledger contention")]
     Contention,
+    /// The pool had no connection inside the ledger's acquire budget. This is
+    /// saturation, not a statement failure, and the call is still denied.
+    #[error("ledger store timed out")]
+    Timeout,
 }
 
 /// The counters a rule is evaluated against. Separate from the chain head so
@@ -292,27 +296,53 @@ fn decide(
 
 /// Records a request's calls in one transaction. A batch is evaluated in
 /// order, so a partially denied batch still produces a row per call.
+///
+/// This is the default-bounded form used by tests; serving passes the
+/// configured `DB_LEDGER_ACQUIRE_TIMEOUT_MS` to [`record_calls_within`].
+#[cfg(test)]
 pub(crate) async fn record_calls(
     pool: &PgPool,
     policy: &SequencePolicy,
     context: &LedgerContext,
     calls: &[LedgerCall],
 ) -> Result<Vec<LedgerDecision>, LedgerError> {
+    record_calls_within(
+        pool,
+        policy,
+        context,
+        calls,
+        Duration::from_millis(crate::config::DEFAULT_LEDGER_ACQUIRE_TIMEOUT_MS),
+    )
+    .await
+}
+
+/// Records a request's calls with an explicit bound on the wait for a pooled
+/// connection. A saturated pool is a fast, fail-closed denial, not a request
+/// held for the serving pool's acquire timeout.
+pub(crate) async fn record_calls_within(
+    pool: &PgPool,
+    policy: &SequencePolicy,
+    context: &LedgerContext,
+    calls: &[LedgerCall],
+    acquire_timeout: Duration,
+) -> Result<Vec<LedgerDecision>, LedgerError> {
     if calls.is_empty() {
         return Ok(Vec::new());
     }
 
     // One writer per run inside this replica. Requests for different runs
-    // never wait for each other.
+    // never wait for each other. The acquire bound also caps how long this
+    // queue can inherit a stalled holder, because the holder fails fast.
     let _run = lock_run(&context.run).await;
 
     for attempt in 0..MAX_ATTEMPTS {
-        match try_record(pool, policy, context, calls).await {
+        match try_record(pool, policy, context, calls, acquire_timeout).await {
             Ok(Some(decisions)) => return Ok(decisions),
             Ok(None) => {
                 let delay = retry_delay(attempt);
                 tokio::time::sleep(delay).await;
             }
+            Err(sqlx::Error::PoolTimedOut) => return Err(LedgerError::Timeout),
             Err(error) => return Err(LedgerError::Store(error)),
         }
     }
@@ -333,8 +363,17 @@ async fn try_record(
     policy: &SequencePolicy,
     context: &LedgerContext,
     calls: &[LedgerCall],
+    acquire_timeout: Duration,
 ) -> Result<Option<Vec<LedgerDecision>>, sqlx::Error> {
-    let mut transaction = pool.begin().await?;
+    // Acquire under the ledger's own budget. The transaction starts on the
+    // connection we already hold, so cancelling the wait cannot leave a
+    // half-started transaction behind.
+    let mut connection = match tokio::time::timeout(acquire_timeout, pool.acquire()).await {
+        Ok(Ok(connection)) => connection,
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err(sqlx::Error::PoolTimedOut),
+    };
+    let mut transaction = connection.begin().await?;
 
     // The row exists before the first call so the counters and chain head have
     // one place to live. `ON CONFLICT` makes the creator cheap to retry.
@@ -2351,6 +2390,35 @@ mod tests {
         );
 
         cleanup(&pool, &tenant).await;
+    }
+
+    #[tokio::test]
+    async fn a_saturated_pool_denies_without_waiting_for_the_pool_timeout() {
+        let Some(pool) = crate::testing::pg_pool_with_max(1).await else {
+            eprintln!("skipping: DATABASE_URL is not set");
+            return;
+        };
+        let held = pool
+            .acquire()
+            .await
+            .expect("hold the only connection");
+
+        let started = std::time::Instant::now();
+        let error = record_calls_within(
+            &pool,
+            &SequencePolicy::default(),
+            &context("ledger-saturated", "run-1"),
+            &[call("search")],
+            Duration::from_millis(100),
+        )
+        .await
+        .expect_err("the pool has no connection");
+        assert!(matches!(error, LedgerError::Timeout), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the ledger must not inherit the pool's five-second acquire timeout"
+        );
+        drop(held);
     }
 
     #[tokio::test]

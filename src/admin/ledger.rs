@@ -181,6 +181,7 @@ impl From<ledger::LedgerError> for AdminError {
                 id: run_id,
             },
             ledger::LedgerError::Contention => Self::Unavailable,
+            ledger::LedgerError::Timeout => Self::Unavailable,
         }
     }
 }

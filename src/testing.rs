@@ -164,6 +164,7 @@ fn build_state(
 ) -> AppState {
     AppState {
         db: lazy_pool(),
+        ledger_acquire_timeout: config.database.ledger_acquire_timeout,
         api_key_store,
         verifier,
         oauth: None,

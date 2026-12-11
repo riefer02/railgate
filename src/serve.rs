@@ -213,6 +213,7 @@ async fn serve(config: &Config) -> Result<(), BoxError> {
     let state = AppState {
         api_key_store: Arc::clone(&store),
         db: pool,
+        ledger_acquire_timeout: config.database.ledger_acquire_timeout,
         verifier,
         oauth,
         exchange,
