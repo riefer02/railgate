@@ -65,12 +65,19 @@ Add a separate `call_ledger` table. Do not chain `data_audit_events`.
 
 ## Measured cost
 
-One local development host, Postgres on loopback, debug build, 200 sequential calls to
-one run, one call per transaction: **p50 = 1.4 ms, p99 = 4.7 ms** for the ledger
-transaction itself. The upstream call is not included. Release builds and a networked
-database will differ; measure the deployment before choosing a timeout budget. The point
-of recording the number is that the synchronous write is a real cost, not a rounding
-error.
+`cargo test --release --locked measure_record_calls_latency -- --ignored` on a
+development host (Postgres in Docker on macOS), 200 sequential calls to one run,
+one call per transaction: **p50 = 3.2 ms, p99 = 32 ms**. With
+`synchronous_commit=off` the same run reports **p50 = 0.66 ms**, so most of the
+cost is the commit's fsync, not the chain transaction. The upstream call is not
+included. Release builds, real storage, and a networked database will differ;
+measure the deployment before choosing a timeout budget.
+
+The ledger also bounds its wait for a pooled connection at
+`DB_LEDGER_ACQUIRE_TIMEOUT_MS` (default 250 ms). A saturated pool therefore
+denies a call in milliseconds instead of holding the request for
+`DB_ACQUIRE_TIMEOUT_SECS`, and the failure counter labels it
+`reason="timeout"`. The denial is still fail-closed.
 
 ## Why the exception is narrow
 

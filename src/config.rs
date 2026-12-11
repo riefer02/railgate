@@ -321,6 +321,9 @@ pub struct ServerConfig {
     pub trusted_proxies: Vec<String>,
 }
 
+/// Default wait for a pooled connection on the ledger path.
+pub(crate) const DEFAULT_LEDGER_ACQUIRE_TIMEOUT_MS: u64 = 250;
+
 #[derive(Clone, Debug)]
 pub struct DatabaseConfig {
     pub url: SecretString,
@@ -328,6 +331,10 @@ pub struct DatabaseConfig {
     pub max_connections: u32,
     pub min_connections: u32,
     pub acquire_timeout: Duration,
+    /// How long the synchronous ledger may wait for a pooled connection. The
+    /// ledger fails closed, so a saturated pool should deny in milliseconds
+    /// rather than hold the request for the serving pool's timeout.
+    pub ledger_acquire_timeout: Duration,
     pub migrate_on_startup: bool,
 }
 
@@ -710,6 +717,12 @@ impl Config {
             max_connections: number_or(source, "DB_MAX_CONNECTIONS", 10_u32, &mut problems),
             min_connections: number_or(source, "DB_MIN_CONNECTIONS", 1_u32, &mut problems),
             acquire_timeout: seconds_or(source, "DB_ACQUIRE_TIMEOUT_SECS", 5, &mut problems),
+            ledger_acquire_timeout: Duration::from_millis(number_or(
+                source,
+                "DB_LEDGER_ACQUIRE_TIMEOUT_MS",
+                DEFAULT_LEDGER_ACQUIRE_TIMEOUT_MS,
+                &mut problems,
+            )),
             migrate_on_startup: boolean_or(
                 source,
                 "DB_MIGRATE_ON_STARTUP",
@@ -1038,6 +1051,17 @@ fn validate(config: &Config, problems: &mut Vec<String>) {
     }
     if database.acquire_timeout.is_zero() {
         problems.push("DB_ACQUIRE_TIMEOUT_SECS must be greater than zero".to_owned());
+    }
+    if database
+        .ledger_acquire_timeout
+        .is_zero()
+    {
+        problems.push("DB_LEDGER_ACQUIRE_TIMEOUT_MS must be greater than zero".to_owned());
+    }
+    if database.ledger_acquire_timeout > database.acquire_timeout {
+        problems.push(
+            "DB_LEDGER_ACQUIRE_TIMEOUT_MS must not exceed DB_ACQUIRE_TIMEOUT_SECS".to_owned(),
+        );
     }
     if !has_postgres_scheme(database.url.expose()) {
         problems.push("DATABASE_URL must start with postgres:// or postgresql://".to_owned());
@@ -2057,6 +2081,26 @@ mod tests {
                 "postgres://gateway:secret@127.0.0.1:5432/gateway",
             ),
         ])
+    }
+
+    #[test]
+    fn the_ledger_acquire_timeout_is_bounded_by_the_pool_timeout() {
+        let config = Config::from_source(&valid_development()).expect("default config");
+        assert_eq!(
+            config.database.ledger_acquire_timeout,
+            Duration::from_millis(DEFAULT_LEDGER_ACQUIRE_TIMEOUT_MS)
+        );
+
+        let mut values = valid_development();
+        values.insert("DB_LEDGER_ACQUIRE_TIMEOUT_MS".to_owned(), "0".to_owned());
+        let error = Config::from_source(&values).expect_err("zero ledger timeout");
+        assert!(format!("{error}").contains("DB_LEDGER_ACQUIRE_TIMEOUT_MS"));
+
+        let mut values = valid_development();
+        values.insert("DB_ACQUIRE_TIMEOUT_SECS".to_owned(), "1".to_owned());
+        values.insert("DB_LEDGER_ACQUIRE_TIMEOUT_MS".to_owned(), "2000".to_owned());
+        let error = Config::from_source(&values).expect_err("ledger timeout past the pool");
+        assert!(format!("{error}").contains("DB_LEDGER_ACQUIRE_TIMEOUT_MS"));
     }
 
     fn valid_production() -> HashMap<String, String> {

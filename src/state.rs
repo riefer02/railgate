@@ -227,6 +227,8 @@ fn decide(healthy: bool, last_ok: Option<Instant>, now: Instant, grace: Duration
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) db: PgPool,
+    /// Bound on the ledger's wait for a pooled connection. See ADR 0007.
+    pub(crate) ledger_acquire_timeout: Duration,
     pub(crate) api_key_store: Arc<dyn ApiKeyStore>,
     pub(crate) verifier: Arc<KeyVerifier>,
     pub(crate) oauth: Option<Arc<crate::auth::oauth::OAuth>>,
