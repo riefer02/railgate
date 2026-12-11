@@ -109,6 +109,10 @@ versions follow [Semantic Versioning](https://semver.org).
   unconfirmed action that requires reconciliation stops the job.
 - The runtime saves the original scope grant at admission and enforces it
   alongside current scope and approval rules at dispatch.
+- The call ledger reads the run head and its tool membership in one statement,
+  and only inserts `run_state` when the run is actually absent. On the query
+  half of the write, p50 drops from 0.66–0.75 ms to 0.53–0.57 ms
+  (`synchronous_commit=off`); the commit fsync still dominates a durable write.
 
 ### Fixed
 
