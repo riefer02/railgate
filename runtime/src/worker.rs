@@ -1101,7 +1101,8 @@ fn idle_sleep(idle: Duration) -> Duration {
         return idle;
     }
 
-    idle + Duration::from_millis(fastrand::u64(0..=250))
+    // Saturating: the configured interval is not bounded above.
+    idle.saturating_add(Duration::from_millis(fastrand::u64(0..=250)))
 }
 
 /// Deletes terminal jobs on a timer. `retention` is the age of the oldest job
@@ -1332,7 +1333,11 @@ fn next_idle_backoff(current: Duration, idle: Duration) -> Duration {
     if current.is_zero() {
         return idle.min(Duration::from_millis(50));
     }
-    (current * 2).min(idle)
+    // `* 2` panics on overflow, and the idle interval is configuration.
+    current
+        .checked_mul(2)
+        .unwrap_or(idle)
+        .min(idle)
 }
 
 /// Restarts a worker that exits without a shutdown. Connector panics are caught

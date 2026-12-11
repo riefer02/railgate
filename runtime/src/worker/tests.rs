@@ -1359,3 +1359,9 @@ fn an_empty_claim_retries_quickly_then_backs_off_to_idle() {
         "a short idle interval is not stretched to the 50 ms floor"
     );
 }
+
+#[test]
+fn the_idle_backoff_does_not_overflow_on_a_large_configured_interval() {
+    let huge = Duration::from_millis(u64::MAX);
+    assert_eq!(next_idle_backoff(huge, huge), huge);
+}
