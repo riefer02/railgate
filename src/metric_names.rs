@@ -39,6 +39,7 @@ pub(crate) const RUN_UNITS_TOTAL: &str = "gateway_run_units_total";
 pub(crate) const RUN_CALLS_TOTAL: &str = "gateway_run_calls_total";
 pub(crate) const SEQUENCE_DENIALS_TOTAL: &str = "gateway_sequence_denials_total";
 
+pub(crate) const DATA_AUDIT_EVENTS_TOTAL: &str = "gateway_data_audit_events_total";
 pub(crate) const DATA_AUDIT_DROPPED_TOTAL: &str = "gateway_data_audit_dropped_total";
 pub(crate) const DATA_AUDIT_WRITE_FAILURES_TOTAL: &str = "gateway_data_audit_write_failures_total";
 pub(crate) const DATA_AUDIT_SHUTDOWN_TIMEOUTS_TOTAL: &str =
@@ -83,6 +84,7 @@ pub(crate) const ALL: &[&str] = &[
     RUN_UNITS_TOTAL,
     RUN_CALLS_TOTAL,
     SEQUENCE_DENIALS_TOTAL,
+    DATA_AUDIT_EVENTS_TOTAL,
     DATA_AUDIT_DROPPED_TOTAL,
     DATA_AUDIT_WRITE_FAILURES_TOTAL,
     DATA_AUDIT_SHUTDOWN_TIMEOUTS_TOTAL,

@@ -233,6 +233,13 @@ The gateway does not keep a second evidence table. One `data_audit_events` row i
 - The export is a read-only projection. The row remains the system of record, and the
   data-plane audit remains bounded/best-effort; the opt-in ledger is the fail-closed path
   for routes that require stronger admission evidence.
+- The audit's loss is measured: `gateway_data_audit_events_total` counts rows written,
+  `gateway_data_audit_dropped_total{reason="full"|"closed"}` counts events that never
+  entered the queue, and `gateway_data_audit_write_failures_total` counts events that
+  did not reach the table. The six-hour loss budget is 0.1%
+  ([ADR 0021](adr/0021-call-outcomes-and-audit-loss.md)). A missing row means the
+  outcome is unknown, not that the call succeeded. The ledger records admission and is
+  written before dispatch, so it does not fill that gap.
 
 ## Evidence producers
 

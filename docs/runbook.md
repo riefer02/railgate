@@ -222,11 +222,19 @@ runs (`call_ledger`, `run_state`, and `run_tools`) after the checks in the
 [ledger anchors runbook](ledger-anchors.md).
 Watch `gateway_data_audit_dropped_total` and
 `gateway_data_audit_write_failures_total`: a non-zero rate means the queue or the
-database cannot keep up, and the audit trail has gaps. The ledger does not drop; a
-ledger write failure is a denial and is visible as `gateway_sequence_denials_total`
-with `rule="ledger_write_failed"`. Writers for one run are serialized in-process,
-so a burst of parallel calls with the same `x-run-id` queues instead of exhausting
-the optimistic retry budget; the database CAS remains the cross-replica guard.
+database cannot keep up, and the audit trail has gaps. A dropped or failed audit
+row means the call's **outcome is unknown**, not that it succeeded. The loss ratio
+is `(dropped + write_failures) / (written + dropped + write_failures)` from
+`gateway_data_audit_events_total`; the error budget is 0.1% over six hours, and
+`reason="closed"` is a lifecycle defect, not load
+([ADR 0021](adr/0021-call-outcomes-and-audit-loss.md)).
+
+The ledger does not drop; a ledger write failure is a denial and is visible as
+`gateway_sequence_denials_total` with `rule="ledger_write_failed"`. Writers for
+one run are serialized in-process, so a burst of parallel calls with the same
+`x-run-id` queues instead of exhausting the optimistic retry budget; the database
+CAS remains the cross-replica guard. The ledger answers admission, not outcome:
+it is written before dispatch.
 
 Runtime approvals are not in the gateway database. Migration `0010_approvals` rejects
 updates, and every approval row references `jobs` with `ON DELETE CASCADE`. A terminal
