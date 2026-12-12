@@ -16,6 +16,7 @@ mod canonical;
 mod config;
 mod db;
 mod error;
+mod eval;
 mod evidence;
 mod ledger;
 mod limits;
@@ -51,6 +52,7 @@ async fn main() -> ExitCode {
     let outcome = match command {
         Command::Serve(args) => serve::run(args).await,
         Command::Admin(args) => admin::cli::run(args).await,
+        Command::Eval(args) => eval::run(args).await,
         Command::Healthcheck => admin::cli::healthcheck().await,
         Command::Prestop { seconds } => {
             tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;

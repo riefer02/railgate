@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:api-gateway:eval-result:v1",
+  "title": "Evaluation result v1",
+  "description": "One scored case. The run, outcome, model, and prompt version are recorded together so a score can be attributed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "case_id",
+    "run_id",
+    "outcome",
+    "score",
+    "verdict",
+    "judge",
+    "scored_at"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "case_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "run_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "outcome_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "outcome": {
+      "type": "string",
+      "enum": ["produced", "refused", "escalated", "failed"]
+    },
+    "score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["correct", "incorrect", "correct_refusal", "should_refuse", "partial"]
+    },
+    "judge": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "model_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "prompt_revision": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "cost_micros": { "type": "integer", "minimum": 0 },
+    "scored_at": { "type": "string", "format": "date-time" }
+  }
+}

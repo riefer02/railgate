@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case_id": "rfi-missing-revision",
+  "run_id": "synthetic-2-rfi-missing-revision",
+  "outcome_id": "outcome-2-rfi-missing-revision",
+  "outcome": "refused",
+  "score": 1.0,
+  "verdict": "correct_refusal",
+  "judge": "synthetic-rubric-v1",
+  "model_id": "synthetic/model-v1",
+  "prompt_revision": "rfi-draft-v2",
+  "cost_micros": 9500,
+  "scored_at": "2026-12-12T15:04:05Z"
+}

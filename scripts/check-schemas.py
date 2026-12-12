@@ -2,7 +2,7 @@
 """Validate the shared contracts with real validators.
 
 `cargo test` checks the shape the Rust projections produce. This script checks
-the documents themselves: the JSON Schema is a valid schema, the checked-in
+the documents themselves: each JSON Schema is a valid schema, the checked-in
 example validates against it, and both OpenAPI documents are valid 3.x.
 
 Run through `just schema-check` (which keeps a venv under `.local/`) or install
@@ -18,9 +18,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EVIDENCE_SCHEMA = ROOT / "schemas" / "evidence-event.v1.json"
 EVIDENCE_EXAMPLE = ROOT / "schemas" / "evidence-event.v1.example.jsonl"
+EVAL_CASE_SCHEMA = ROOT / "schemas" / "eval-case.v1.json"
+EVAL_CASE_EXAMPLE = ROOT / "schemas" / "eval-case.v1.example.json"
+EVAL_RESULT_SCHEMA = ROOT / "schemas" / "eval-result.v1.json"
+EVAL_RESULT_EXAMPLE = ROOT / "schemas" / "eval-result.v1.example.json"
 OPENAPI_DOCUMENTS = (
     ROOT / "schemas" / "job-api.v1.yaml",
     ROOT / "docs" / "openapi.yaml",
+)
+
+# schema, example, one JSON document per line
+SCHEMAS = (
+    (EVIDENCE_SCHEMA, EVIDENCE_EXAMPLE, True),
+    (EVAL_CASE_SCHEMA, EVAL_CASE_EXAMPLE, False),
+    (EVAL_RESULT_SCHEMA, EVAL_RESULT_EXAMPLE, False),
 )
 
 
@@ -43,44 +54,56 @@ def load_dependencies():
     return yaml, Draft202012Validator, validate
 
 
-def check_json_schema(Draft202012Validator) -> int:
+def load_documents(path: Path, jsonl: bool) -> list[dict]:
     try:
-        schema = json.loads(EVIDENCE_SCHEMA.read_text())
+        raw = path.read_text()
+    except OSError as error:
+        fail(f"{path}: {error}")
+
+    if jsonl:
+        documents = []
+        for line_number, line in enumerate(raw.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                documents.append(json.loads(line))
+            except json.JSONDecodeError as error:
+                fail(f"{path}:{line_number}: {error}")
+        return documents
+
+    try:
+        return [json.loads(raw)]
     except json.JSONDecodeError as error:
-        fail(f"{EVIDENCE_SCHEMA}: {error}")
+        fail(f"{path}: {error}")
+
+
+def check_schema(validator_class, schema_path: Path, example_path: Path, jsonl: bool) -> int:
+    try:
+        schema = json.loads(schema_path.read_text())
+    except json.JSONDecodeError as error:
+        fail(f"{schema_path}: {error}")
 
     try:
-        Draft202012Validator.check_schema(schema)
+        validator_class.check_schema(schema)
     except Exception as error:  # jsonschema.SchemaError
-        fail(f"{EVIDENCE_SCHEMA}: not a valid JSON Schema: {error}")
+        fail(f"{schema_path}: not a valid JSON Schema: {error}")
 
-    validator = Draft202012Validator(schema)
-    events = 0
+    validator = validator_class(schema)
+    documents = load_documents(example_path, jsonl)
+    if not documents:
+        fail(f"{example_path}: no examples to validate")
 
-    for line_number, line in enumerate(EVIDENCE_EXAMPLE.read_text().splitlines(), 1):
-        if not line.strip():
-            continue
-
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError as error:
-            fail(f"{EVIDENCE_EXAMPLE}:{line_number}: {error}")
-
+    for index, document in enumerate(documents, 1):
         errors = sorted(
-            validator.iter_errors(event), key=lambda error: list(error.absolute_path)
+            validator.iter_errors(document), key=lambda error: list(error.absolute_path)
         )
         for error in errors:
             location = "$"
             for part in error.absolute_path:
                 location += f"[{part}]" if isinstance(part, int) else f".{part}"
-            fail(f"{EVIDENCE_EXAMPLE}:{line_number}: {location}: {error.message}")
+            fail(f"{example_path}:{index}: {location}: {error.message}")
 
-        events += 1
-
-    if events == 0:
-        fail(f"{EVIDENCE_EXAMPLE}: no events to validate")
-
-    return events
+    return len(documents)
 
 
 def check_openapi(yaml, validate) -> None:
@@ -102,11 +125,16 @@ def check_openapi(yaml, validate) -> None:
 
 def main() -> None:
     yaml, Draft202012Validator, validate = load_dependencies()
-    events = check_json_schema(Draft202012Validator)
+    checked = []
+    for schema, example, jsonl in SCHEMAS:
+        count = check_schema(Draft202012Validator, schema, example, jsonl)
+        checked.append(f"{schema.name} ({count})")
+
     check_openapi(yaml, validate)
     print(
-        "schemas ok: evidence JSON Schema, "
-        f"{events} example event(s), and {len(OPENAPI_DOCUMENTS)} OpenAPI documents"
+        "schemas ok: "
+        + ", ".join(checked)
+        + f", and {len(OPENAPI_DOCUMENTS)} OpenAPI documents"
     )
 
 

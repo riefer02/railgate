@@ -118,6 +118,17 @@ production evidence instead of someone guessing at it.
 - A gate that compares a candidate to a frozen baseline.
 - A synthetic example set with no customer data.
 
+Try it:
+
+```bash
+just eval-demo
+# or:
+api-gateway eval gate --cases cases.json --baseline baseline.json --candidate candidate.json
+```
+
+The demo prints the per-case verdicts and the held-out gate. It is synthetic on
+purpose: real cases belong to the private integration.
+
 ## What stays private
 
 - The real cases and the customer's data.

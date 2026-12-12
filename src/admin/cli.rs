@@ -417,6 +417,8 @@ pub(crate) enum Command {
     Serve(ServeArgs),
     /// Administer tenants, clients, keys, upstreams, and routes
     Admin(AdminArgs),
+    /// Evaluate agent outcomes against a held-out set
+    Eval(crate::eval::EvalArgs),
     /// Probe the local gateway (container healthcheck)
     Healthcheck,
     /// Wait, then exit. Used as a Kubernetes preStop hook so the endpoint is

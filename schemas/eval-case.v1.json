@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:api-gateway:eval-case:v1",
+  "title": "Evaluation case v1",
+  "description": "One case in an agent evaluation set. The input and metadata are intentionally open; the split and the expected kind are the contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "case_id", "split", "input", "expected"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "case_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "split": {
+      "type": "string",
+      "enum": ["smoke", "held_out"]
+    },
+    "input": {
+      "type": "object",
+      "description": "The agent input. Shape is owned by the integration.",
+      "additionalProperties": true
+    },
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "rubric"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["answer", "refusal"]
+        },
+        "rubric": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "answer": {
+          "description": "Optional exact or structured expected answer. A rubric-only case may omit it."
+        }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Provenance only. `synthetic` must be true for a case that did not come from real work.",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "maxLength": 128 },
+        "synthetic": { "type": "boolean" }
+      }
+    }
+  }
+}

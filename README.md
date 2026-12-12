@@ -1057,6 +1057,8 @@ direction.
 | `just anchor-day DATE=YYYY-MM-DD` | Sign checkpoints for runs touched on a closed UTC day |
 | `just mock-idp` | Development-only IdP: discovery, JWKS, user tokens, and RFC 8693 exchange (no scope ceiling or audience grant; never deploy) |
 | `just evidence-demo` | Joins the gateway/runtime example from `schemas/evidence-event.v1.example.jsonl` |
+| `just eval-demo` | Runs the synthetic RFI evaluation and prints the held-out gate |
+| `just eval-gate cases baseline candidate` | Compares a candidate eval run to a frozen baseline |
 | `just deny` | Licenses, advisories, duplicates, wildcards |
 | `just bench` | Measures gateway overhead against a local stub upstream |
 | `just replicas` | Starts two replicas and proves revocation + route convergence |

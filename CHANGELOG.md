@@ -13,6 +13,12 @@ versions follow [Semantic Versioning](https://semver.org).
   `artifact` or `review`); `NULL` means not billable, and prices and settlement stay
   outside the repository. The operator report shows the unit beside each outcome.
   See [Outcomes, refusals, and the billing unit](docs/outcomes.md).
+- An evaluation contract for agent outcomes: `eval-case.v1.json` and
+  `eval-result.v1.json`, `correct_refusal` and `should_refuse` verdicts, a runner,
+  a judge, and a deterministic paired-bootstrap release gate. `api-gateway eval gate`
+  compares a candidate run to a frozen baseline on the held-out split, and
+  `api-gateway eval demo` runs a synthetic RFI loop with no customer data. See
+  [Evaluation](docs/evaluation.md).
 - Runtime claim attempts export `runtime_claim_seconds` (millisecond buckets)
   and `runtime_claim_attempts_total{outcome}`, with alerts for claim latency, for
   empty claims that dominate while a backlog exists, and for pool saturation.

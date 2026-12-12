@@ -52,6 +52,14 @@ architecture:
 evidence-demo:
     ./scripts/evidence-demo.sh
 
+# Run the synthetic RFI evaluation and print the held-out gate
+eval-demo:
+    cargo run --quiet -- eval demo
+
+# Compare a candidate eval run to a frozen baseline
+eval-gate cases baseline candidate:
+    cargo run --quiet -- eval gate --cases {{cases}} --baseline {{baseline}} --candidate {{candidate}}
+
 # Gateway gate; the runtime has its own gate below.
 web-architecture:
     ./scripts/check-web.sh
