@@ -7,6 +7,12 @@ versions follow [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- Outcomes can be `refused` or `escalated`, not only `produced` or `failed`, so a
+  deliberate refusal is scored as a valid result instead of hidden in the failure
+  count. `artifacts.billing_unit` is a neutral nullable label (for example
+  `artifact` or `review`); `NULL` means not billable, and prices and settlement stay
+  outside the repository. The operator report shows the unit beside each outcome.
+  See [Outcomes, refusals, and the billing unit](docs/outcomes.md).
 - Runtime claim attempts export `runtime_claim_seconds` (millisecond buckets)
   and `runtime_claim_attempts_total{outcome}`, with alerts for claim latency, for
   empty claims that dominate while a backlog exists, and for pool saturation.

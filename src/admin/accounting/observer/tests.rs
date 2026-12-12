@@ -129,6 +129,7 @@ async fn cutover_skips_legacy_completions_without_job_ids() {
             ArtifactStatus::Produced,
             None,
             None,
+            None,
         )
         .await
         .unwrap();

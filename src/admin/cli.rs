@@ -34,6 +34,10 @@ pub(crate) struct BatchKeyArgs {
 pub(crate) enum ArtifactStatusArg {
     Produced,
     Failed,
+    /// A deliberate refusal; not a failure.
+    Refused,
+    /// Handed to a human.
+    Escalated,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -71,6 +75,8 @@ impl From<ArtifactStatusArg> for super::accounting::ArtifactStatus {
         match status {
             ArtifactStatusArg::Produced => Self::Produced,
             ArtifactStatusArg::Failed => Self::Failed,
+            ArtifactStatusArg::Refused => Self::Refused,
+            ArtifactStatusArg::Escalated => Self::Escalated,
         }
     }
 }
@@ -106,6 +112,10 @@ pub(crate) enum AccountingCommand {
         kind: String,
         #[arg(long)]
         status: ArtifactStatusArg,
+        /// Neutral billable unit (for example `artifact` or `review`). Omit for
+        /// an outcome that is not billable.
+        #[arg(long)]
+        billing_unit: Option<String>,
         #[arg(long)]
         external_ref: Option<String>,
         #[arg(long)]
@@ -215,12 +225,14 @@ impl AccountingCommand {
                 key,
                 kind,
                 status,
+                billing_unit,
                 external_ref,
                 job_id,
             } => Request::Artifact {
                 key: key.into(),
                 kind,
                 status: status.into(),
+                billing_unit,
                 external_ref,
                 job_id,
             },

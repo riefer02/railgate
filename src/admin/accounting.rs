@@ -25,6 +25,11 @@ pub(crate) struct BatchKey {
 pub(crate) enum ArtifactStatus {
     Produced,
     Failed,
+    /// A deliberate refusal: the documents do not support an answer. Not a
+    /// failure, and not billable by default.
+    Refused,
+    /// Handed to a human because the agent could not decide within policy.
+    Escalated,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,8 +70,24 @@ impl ArtifactStatus {
         match self {
             Self::Produced => "produced",
             Self::Failed => "failed",
+            Self::Refused => "refused",
+            Self::Escalated => "escalated",
         }
     }
+}
+
+/// A billing unit is a caller-chosen label, not a price. Keep it to a small,
+/// lowercase vocabulary so a typo cannot become a new metric series or a new
+/// invoice line. `None` means the outcome is not billable.
+fn is_billing_unit(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && chars.all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | ':' | '-')
+        })
+        && value.len() <= 64
 }
 
 /// Resolve an attribution window. No bounds means "the configured lookback
@@ -111,6 +132,8 @@ pub(crate) enum AccountingRequest {
         key: BatchKey,
         kind: String,
         status: ArtifactStatus,
+        /// The unit this outcome is billable in. `None` is not billable.
+        billing_unit: Option<String>,
         external_ref: Option<String>,
         job_id: Option<uuid::Uuid>,
     },
@@ -188,10 +211,11 @@ impl AdminService {
                 key,
                 kind,
                 status,
+                billing_unit,
                 external_ref,
                 job_id,
             } => {
-                json!({"artifact_id": self.register_artifact(actor, &key, &kind, status, external_ref.as_deref(), job_id).await?})
+                json!({"artifact_id": self.register_artifact(actor, &key, &kind, status, billing_unit.as_deref(), external_ref.as_deref(), job_id).await?})
             }
             AccountingRequest::Attempt {
                 key,
@@ -322,15 +346,28 @@ impl AdminService {
         Ok(output)
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parameters are distinct values with no natural grouping"
+    )]
     async fn register_artifact(
         &self,
         actor: &Actor,
         key: &BatchKey,
         kind: &str,
         status: ArtifactStatus,
+        billing_unit: Option<&str>,
         external_ref: Option<&str>,
         job_id: Option<uuid::Uuid>,
     ) -> Result<String, AdminError> {
+        if let Some(unit) = billing_unit
+            && !is_billing_unit(unit)
+        {
+            return Err(AdminError::Invalid(
+                "billing_unit must be 1-64 lowercase ASCII characters from a-z, 0-9, _ . : -"
+                    .to_owned(),
+            ));
+        }
         let mut transaction = self
             .pool
             .begin()
@@ -349,12 +386,12 @@ impl AdminService {
             lock_artifact_period(&mut transaction, &key.tenant, false).await?;
         }
         let id: String = sqlx::query_scalar(
-            "INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, produced_at, external_ref, runtime_job_id)
-             VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 = 'produced' THEN clock_timestamp() END, $6, $7::text::uuid)
+            "INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, billing_unit, produced_at, external_ref, runtime_job_id)
+             VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $5 = 'produced' THEN clock_timestamp() END, $7, $8::text::uuid)
              RETURNING id::text",
         )
         .bind(&key.tenant).bind(&key.principal).bind(&key.batch).bind(kind)
-        .bind(status.as_str()).bind(external_ref).bind(job_id.map(|id| id.to_string()))
+        .bind(status.as_str()).bind(billing_unit).bind(external_ref).bind(job_id.map(|id| id.to_string()))
         .fetch_one(&mut *transaction).await.map_err(AdminError::Store)?;
         audit::insert(
             &mut transaction,
@@ -510,7 +547,8 @@ impl AdminService {
                     'cost_per_artifact_micros', cost_per_artifact_micros::text)
                   FROM artifact_batch_totals WHERE tenant_id = $1 AND principal = $2 AND batch_id = $3),
                 'artifacts', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'kind', kind,
-                    'status', status, 'attempts', attempts, 'cost_micros', cost_micros::text,
+                    'status', status, 'billing_unit', billing_unit,
+                    'attempts', attempts, 'cost_micros', cost_micros::text,
                     'runtime_job_id', runtime_job_id) ORDER BY id)
                   FROM artifact_costs WHERE tenant_id = $1 AND principal = $2 AND batch_id = $3), '[]'::jsonb)
             )",

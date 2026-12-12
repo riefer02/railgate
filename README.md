@@ -522,6 +522,11 @@ at `/quality/review`. Ledger retention requires a durable invoice input export
 for the run being pruned. See the [accounting runbook](docs/runbook.md#register-and-review-runtime-outputs)
 and [ADR 0016](docs/adr/0016-output-quality-and-accounting.md) for setup and recovery.
 
+An outcome is `produced`, `refused`, `escalated`, or `failed`. A refusal is a
+valid result, not a failure, and `billing_unit` is a neutral nullable label: the
+repo stores what may be charged, never the price. See [Outcomes, refusals, and
+the billing unit](docs/outcomes.md).
+
 ## Protection
 
 - **Rate limits**: token buckets per client IP (before authentication), per tenant,

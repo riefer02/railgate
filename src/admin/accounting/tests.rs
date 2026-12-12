@@ -125,6 +125,7 @@ async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_reten
             ArtifactStatus::Produced,
             None,
             None,
+            None,
         )
         .await
         .unwrap()
@@ -280,6 +281,7 @@ async fn artifacts_preserve_attempt_gaps_and_known_cost_after_ledger_retention()
             &key,
             "summary",
             ArtifactStatus::Produced,
+            None,
             Some("result-a"),
             None,
         )
@@ -293,6 +295,7 @@ async fn artifacts_preserve_attempt_gaps_and_known_cost_after_ledger_retention()
             &key,
             "summary",
             ArtifactStatus::Produced,
+            None,
             Some("result-b"),
             None,
         )
@@ -546,6 +549,7 @@ async fn expired_runs_require_a_manifest_for_the_current_head() {
             &key,
             "summary",
             ArtifactStatus::Produced,
+            None,
             None,
             Some(job),
         )
@@ -858,4 +862,96 @@ async fn a_price_change_is_auditable_with_its_amount_and_currency() {
 
     assert_eq!(audited["currency"], "USD");
     assert_eq!(audited["price_micros"], 12_500);
+}
+
+#[tokio::test]
+async fn refused_and_escalated_outcomes_carry_a_neutral_billing_unit() {
+    let Some((pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+
+    let refused = service
+        .register_artifact(
+            &actor,
+            &key,
+            "rfi-response",
+            ArtifactStatus::Refused,
+            Some("review"),
+            None,
+            None,
+        )
+        .await
+        .expect("refused outcome");
+    let escalated = service
+        .register_artifact(
+            &actor,
+            &key,
+            "rfi-response",
+            ArtifactStatus::Escalated,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("escalated outcome");
+
+    let refused_row: (String, Option<String>) =
+        sqlx::query_as("SELECT status, billing_unit FROM artifacts WHERE id = $1::uuid")
+            .bind(&refused)
+            .fetch_one(&pool)
+            .await
+            .expect("refused row");
+    assert_eq!(refused_row.0, "refused");
+    assert_eq!(refused_row.1.as_deref(), Some("review"));
+
+    let escalated_row: (String, Option<String>) =
+        sqlx::query_as("SELECT status, billing_unit FROM artifacts WHERE id = $1::uuid")
+            .bind(&escalated)
+            .fetch_one(&pool)
+            .await
+            .expect("escalated row");
+    assert_eq!(escalated_row.0, "escalated");
+    assert_eq!(
+        escalated_row.1, None,
+        "an escalation is not billable by default"
+    );
+
+    let produced: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM artifacts WHERE tenant_id = $1 AND principal = $2
+           AND batch_id = $3 AND status = 'produced'",
+    )
+    .bind(&key.tenant)
+    .bind(&key.principal)
+    .bind(&key.batch)
+    .fetch_one(&pool)
+    .await
+    .expect("produced count");
+    assert_eq!(
+        produced, 0,
+        "refusal and escalation are not produced artifacts"
+    );
+}
+
+#[tokio::test]
+async fn a_billing_unit_must_be_lowercase_and_bounded() {
+    let Some((_pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+
+    let error = service
+        .register_artifact(
+            &actor,
+            &key,
+            "rfi-response",
+            ArtifactStatus::Refused,
+            Some("Review"),
+            None,
+            None,
+        )
+        .await
+        .expect_err("uppercase billing unit");
+    assert!(
+        matches!(error, crate::admin::AdminError::Invalid(_)),
+        "a caller-chosen unit must be rejected before the database check"
+    );
 }
