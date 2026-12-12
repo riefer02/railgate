@@ -525,7 +525,8 @@ and [ADR 0016](docs/adr/0016-output-quality-and-accounting.md) for setup and rec
 An outcome is `produced`, `refused`, `escalated`, or `failed`. A refusal is a
 valid result, not a failure, and `billing_unit` is a neutral nullable label: the
 repo stores what may be charged, never the price. See [Outcomes, refusals, and
-the billing unit](docs/outcomes.md).
+the billing unit](docs/outcomes.md) and [Evaluation](docs/evaluation.md) for the
+case/result contract and the release gate.
 
 ## Protection
 
