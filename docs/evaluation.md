@@ -95,6 +95,8 @@ The judge is a model, a prompt, and a version. Record all three.
 - Run the candidate on the same cases.
 - Compare with a paired bootstrap; block only when the regression is real.
 - Require the held-out split to be unchanged for the comparison.
+- Require at least 10 held-out cases. Below that the interval is noise. The
+  synthetic demo uses 3 and says so.
 - A model or prompt change is a release, not a config edit.
 
 The gate is allowed to be slow. The PR gate is not.

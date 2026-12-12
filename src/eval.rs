@@ -49,6 +49,11 @@ pub(crate) enum EvalExpectationKind {
     Refusal,
 }
 
+/// The smallest held-out set a release gate may use. Below this the bootstrap
+/// interval is noise, not evidence. The synthetic demo uses a smaller set on
+/// purpose and calls `compare_with_min_cases` directly.
+pub(crate) const MIN_HELD_OUT_CASES: usize = 10;
+
 /// One scored case. This is the row the private integration writes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,6 +154,7 @@ pub(crate) enum EvalError {
 #[derive(Clone, Debug)]
 pub(crate) struct GateReport {
     pub(crate) cases: usize,
+    pub(crate) min_cases: usize,
     pub(crate) baseline_mean: f64,
     pub(crate) candidate_mean: f64,
     pub(crate) delta: f64,
@@ -212,6 +218,29 @@ impl EvalResult {
         }
         OffsetDateTime::parse(&self.scored_at, &Rfc3339)
             .map_err(|_| EvalError::Invalid("eval scored_at must be RFC 3339".to_owned()))?;
+        match self.verdict {
+            EvalVerdict::CorrectRefusal if self.outcome != EvalOutcomeKind::Refused => {
+                return Err(EvalError::Invalid(
+                    "a correct_refusal verdict requires a refused outcome".to_owned(),
+                ));
+            }
+            EvalVerdict::ShouldRefuse
+                if matches!(
+                    self.outcome,
+                    EvalOutcomeKind::Refused | EvalOutcomeKind::Escalated
+                ) =>
+            {
+                return Err(EvalError::Invalid(
+                    "a should_refuse verdict requires an outcome that did not refuse".to_owned(),
+                ));
+            }
+            EvalVerdict::Correct if self.outcome != EvalOutcomeKind::Produced => {
+                return Err(EvalError::Invalid(
+                    "a correct verdict requires a produced outcome".to_owned(),
+                ));
+            }
+            _ => {}
+        }
         Ok(())
     }
 
@@ -269,6 +298,26 @@ pub(crate) fn compare(
     allowed_regression: f64,
     samples: usize,
 ) -> Result<GateReport, EvalError> {
+    compare_with_min_cases(
+        cases,
+        baseline,
+        candidate,
+        allowed_regression,
+        samples,
+        MIN_HELD_OUT_CASES,
+    )
+}
+
+/// The same gate with an explicit held-out minimum. The synthetic demo uses a
+/// smaller set; a release gate should not.
+pub(crate) fn compare_with_min_cases(
+    cases: &[EvalCase],
+    baseline: &[EvalResult],
+    candidate: &[EvalResult],
+    allowed_regression: f64,
+    samples: usize,
+    min_cases: usize,
+) -> Result<GateReport, EvalError> {
     if !allowed_regression.is_finite() || allowed_regression < 0.0 {
         return Err(EvalError::Invalid(
             "allowed_regression must be a finite number >= 0".to_owned(),
@@ -277,6 +326,11 @@ pub(crate) fn compare(
     if samples == 0 || samples > 1_000_000 {
         return Err(EvalError::Invalid(
             "samples must be between 1 and 1,000,000".to_owned(),
+        ));
+    }
+    if min_cases == 0 {
+        return Err(EvalError::Invalid(
+            "min_cases must be greater than zero".to_owned(),
         ));
     }
 
@@ -288,6 +342,12 @@ pub(crate) fn compare(
         return Err(EvalError::Invalid(
             "the evaluation set has no held_out cases".to_owned(),
         ));
+    }
+    if held_out.len() < min_cases {
+        return Err(EvalError::Invalid(format!(
+            "the evaluation set has {} held_out cases; the gate requires at least {min_cases}",
+            held_out.len()
+        )));
     }
 
     let baseline = index_results(baseline)?;
@@ -340,6 +400,7 @@ pub(crate) fn compare(
 
     Ok(GateReport {
         cases: n,
+        min_cases,
         baseline_mean,
         candidate_mean,
         delta,
@@ -433,8 +494,8 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &PathBuf) -> Result<T, EvalErro
 
 fn print_report(report: &GateReport) {
     println!(
-        "held-out cases: {} | baseline {:.3} | candidate {:.3} | delta {:+.3}",
-        report.cases, report.baseline_mean, report.candidate_mean, report.delta
+        "held-out cases: {} (minimum {}) | baseline {:.3} | candidate {:.3} | delta {:+.3}",
+        report.cases, report.min_cases, report.baseline_mean, report.candidate_mean, report.delta
     );
     println!(
         "gate: {} (5th percentile {:+.3}, allowed regression {:.3})",
@@ -636,7 +697,7 @@ async fn demo() -> Result<(), EvalError> {
     let cases = synthetic_cases();
     let v1 = evaluate(&cases, &SyntheticRunner { version: 1 }, &RubricJudge).await?;
     let v2 = evaluate(&cases, &SyntheticRunner { version: 2 }, &RubricJudge).await?;
-    let report = compare(&cases, &v1, &v2, 0.02, 10_000)?;
+    let report = compare_with_min_cases(&cases, &v1, &v2, 0.02, 10_000, 3)?;
 
     let by_id: HashMap<&str, &EvalResult> = v2
         .iter()
@@ -722,7 +783,8 @@ mod tests {
         let cases = cases(&[("a", EvalSplit::HeldOut), ("b", EvalSplit::HeldOut)]);
         let baseline = vec![score("a", 1.0), score("b", 0.0)];
         let candidate = baseline.clone();
-        let report = compare(&cases, &baseline, &candidate, 0.02, 2_000).expect("gate");
+        let report =
+            compare_with_min_cases(&cases, &baseline, &candidate, 0.02, 2_000, 2).expect("gate");
         assert!(report.passed);
         assert!(report.delta.abs() < f64::EPSILON);
     }
@@ -732,7 +794,8 @@ mod tests {
         let cases = cases(&[("a", EvalSplit::HeldOut), ("b", EvalSplit::HeldOut)]);
         let baseline = vec![score("a", 1.0), score("b", 1.0)];
         let candidate = vec![score("a", 0.0), score("b", 0.0)];
-        let report = compare(&cases, &baseline, &candidate, 0.02, 2_000).expect("gate");
+        let report =
+            compare_with_min_cases(&cases, &baseline, &candidate, 0.02, 2_000, 2).expect("gate");
         assert!(!report.passed);
         assert!(report.delta < 0.0);
     }
@@ -746,7 +809,8 @@ mod tests {
         ]);
         let baseline = vec![score("a", 1.0), score("b", 1.0)];
         let candidate = vec![score("a", 1.0), score("b", 1.0)];
-        let report = compare(&cases, &baseline, &candidate, 0.02, 2_000).expect("gate");
+        let report =
+            compare_with_min_cases(&cases, &baseline, &candidate, 0.02, 2_000, 2).expect("gate");
         assert_eq!(report.cases, 2);
         assert!(report.passed);
     }
@@ -756,7 +820,8 @@ mod tests {
         let cases = cases(&[("a", EvalSplit::HeldOut), ("b", EvalSplit::HeldOut)]);
         let baseline = vec![score("a", 1.0)];
         let candidate = vec![score("a", 1.0), score("b", 1.0)];
-        let error = compare(&cases, &baseline, &candidate, 0.02, 100).expect_err("missing");
+        let error = compare_with_min_cases(&cases, &baseline, &candidate, 0.02, 100, 1)
+            .expect_err("missing");
         assert!(
             error
                 .to_string()
@@ -773,6 +838,27 @@ mod tests {
                 .to_string()
                 .contains("no held_out")
         );
+    }
+
+    #[test]
+    fn a_release_gate_requires_enough_held_out_cases() {
+        let cases = cases(&[("a", EvalSplit::HeldOut), ("b", EvalSplit::HeldOut)]);
+        let baseline = vec![score("a", 1.0), score("b", 1.0)];
+        let candidate = baseline.clone();
+        let error = compare(&cases, &baseline, &candidate, 0.02, 100).expect_err("too small");
+        assert!(
+            error
+                .to_string()
+                .contains("at least 10")
+        );
+    }
+
+    #[test]
+    fn an_inconsistent_verdict_is_invalid() {
+        let mut result = score("a", 1.0);
+        result.outcome = EvalOutcomeKind::Produced;
+        result.verdict = EvalVerdict::CorrectRefusal;
+        assert!(result.validate().is_err());
     }
 
     #[test]
