@@ -43,7 +43,7 @@ def fail(message: str) -> None:
 def load_dependencies():
     try:
         import yaml
-        from jsonschema import Draft202012Validator
+        from jsonschema import Draft202012Validator, FormatChecker
         from openapi_spec_validator import validate
     except ImportError:
         fail(
@@ -51,7 +51,7 @@ def load_dependencies():
             "`pip install -r scripts/requirements-ci.txt`"
         )
 
-    return yaml, Draft202012Validator, validate
+    return yaml, Draft202012Validator, FormatChecker, validate
 
 
 def load_documents(path: Path, jsonl: bool) -> list[dict]:
@@ -77,7 +77,9 @@ def load_documents(path: Path, jsonl: bool) -> list[dict]:
         fail(f"{path}: {error}")
 
 
-def check_schema(validator_class, schema_path: Path, example_path: Path, jsonl: bool) -> int:
+def check_schema(
+    validator_class, format_checker, schema_path: Path, example_path: Path, jsonl: bool
+) -> int:
     try:
         schema = json.loads(schema_path.read_text())
     except json.JSONDecodeError as error:
@@ -88,7 +90,7 @@ def check_schema(validator_class, schema_path: Path, example_path: Path, jsonl: 
     except Exception as error:  # jsonschema.SchemaError
         fail(f"{schema_path}: not a valid JSON Schema: {error}")
 
-    validator = validator_class(schema)
+    validator = validator_class(schema, format_checker=format_checker)
     documents = load_documents(example_path, jsonl)
     if not documents:
         fail(f"{example_path}: no examples to validate")
@@ -124,10 +126,12 @@ def check_openapi(yaml, validate) -> None:
 
 
 def main() -> None:
-    yaml, Draft202012Validator, validate = load_dependencies()
+    yaml, Draft202012Validator, FormatChecker, validate = load_dependencies()
     checked = []
     for schema, example, jsonl in SCHEMAS:
-        count = check_schema(Draft202012Validator, schema, example, jsonl)
+        count = check_schema(
+            Draft202012Validator, FormatChecker(), schema, example, jsonl
+        )
         checked.append(f"{schema.name} ({count})")
 
     check_openapi(yaml, validate)

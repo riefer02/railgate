@@ -944,6 +944,54 @@ async fn refused_and_escalated_outcomes_carry_a_neutral_billing_unit() {
         produced, 0,
         "refusal and escalation are not produced artifacts"
     );
+
+    let report = service
+        .artifact_report(&key)
+        .await
+        .expect("report");
+    let units = report["units"]
+        .as_array()
+        .expect("units array");
+    let review = units
+        .iter()
+        .find(|unit| unit["billing_unit"] == "review")
+        .expect("review unit");
+    assert_eq!(review["produced"], 0);
+    assert_eq!(review["refused"], 1);
+    assert_eq!(review["escalated"], 0);
+}
+
+#[tokio::test]
+async fn a_runtime_job_has_one_outcome() {
+    let Some((_pool, service, actor, key)) = fixture().await else {
+        return;
+    };
+    let job = uuid::Uuid::new_v4();
+    service
+        .register_artifact(
+            &actor,
+            &key,
+            NewArtifact {
+                job_id: Some(job),
+                ..artifact("rfi-response", ArtifactStatus::Produced)
+            },
+        )
+        .await
+        .expect("produced outcome");
+    let error = service
+        .register_artifact(
+            &actor,
+            &key,
+            NewArtifact {
+                job_id: Some(job),
+                reason: Some("the evidence is incomplete"),
+                handoff: Some("product design"),
+                ..artifact("rfi-response", ArtifactStatus::Refused)
+            },
+        )
+        .await
+        .expect_err("second outcome");
+    assert!(matches!(error, crate::admin::AdminError::Conflict { .. }));
 }
 
 #[tokio::test]

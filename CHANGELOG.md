@@ -25,6 +25,16 @@ versions follow [Semantic Versioning](https://semver.org).
 - The eval gate validates each result against its case, rejects score/verdict
   contradictions, and refuses a baseline and candidate scored by different
   judges. The release decision is a measurement, not a file read.
+- A runtime job has one non-failed outcome: produced, refused, and escalated are
+  mutually exclusive per `(tenant, runtime_job_id)`, enforced by a unique partial
+  index and the service. A legacy duplicate fails the migration loudly instead of
+  silently choosing a winner.
+- The accounting report groups a batch by billing unit, so a `review` unit and an
+  `artifact` unit each show their own count and cost.
+- Eval validation mirrors the schema bounds (`judge`, `model_id`,
+  `prompt_revision`, `outcome_id`, `rubric`, `reason`, `handoff`), caps an input
+  file at 64 MiB, defaults metadata to an object, and exposes `--min-cases` on
+  `eval gate`. Schema checks now validate `format` annotations.
 - Runtime claim attempts export `runtime_claim_seconds` (millisecond buckets)
   and `runtime_claim_attempts_total{outcome}`, with alerts for claim latency, for
   empty claims that dominate while a backlog exists, and for pool saturation.

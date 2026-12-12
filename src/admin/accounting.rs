@@ -21,7 +21,7 @@ pub(crate) struct BatchKey {
     pub(crate) batch: String,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ArtifactStatus {
     Produced,
     Failed,
@@ -410,13 +410,14 @@ impl AdminService {
             .begin()
             .await
             .map_err(AdminError::Store)?;
-        if let (ArtifactStatus::Produced, Some(job)) = (new.status, new.job_id)
+        if let Some(job) = new.job_id
+            && !matches!(new.status, ArtifactStatus::Failed)
             && observer::lock_runtime_artifact(&mut transaction, &key.tenant, &job.to_string())
                 .await?
                 .is_some()
         {
             return Err(AdminError::Conflict {
-                message: "the runtime job already has a produced artifact".to_owned(),
+                message: "the runtime job already has an outcome".to_owned(),
             });
         }
         if matches!(new.status, ArtifactStatus::Produced) {
@@ -589,7 +590,12 @@ impl AdminService {
                     'reason', reason, 'handoff', handoff,
                     'attempts', attempts, 'cost_micros', cost_micros::text,
                     'runtime_job_id', runtime_job_id) ORDER BY id)
-                  FROM artifact_costs WHERE tenant_id = $1 AND principal = $2 AND batch_id = $3), '[]'::jsonb)
+                  FROM artifact_costs WHERE tenant_id = $1 AND principal = $2 AND batch_id = $3), '[]'::jsonb),
+                'units', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                    'billing_unit', billing_unit, 'produced', produced, 'refused', refused,
+                    'escalated', escalated, 'failed', failed, 'cost_micros', cost_micros::text)
+                    ORDER BY billing_unit NULLS LAST)
+                  FROM artifact_unit_totals WHERE tenant_id = $1 AND principal = $2 AND batch_id = $3), '[]'::jsonb)
             )",
         ).bind(&key.tenant).bind(&key.principal).bind(&key.batch).fetch_one(&self.pool).await.map_err(AdminError::Store)
     }

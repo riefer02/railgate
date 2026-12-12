@@ -67,6 +67,7 @@ struct Completion {
 #[derive(sqlx::FromRow)]
 pub(super) struct RegisteredArtifact {
     id: String,
+    status: String,
     principal: String,
     batch_id: String,
 }
@@ -83,8 +84,9 @@ pub(super) async fn lock_runtime_artifact(
         .await
         .map_err(AdminError::Store)?;
     let mut existing = sqlx::query_as(
-        "SELECT id::text, principal, batch_id FROM artifacts
-         WHERE tenant_id = $1 AND runtime_job_id = $2::text::uuid AND status = 'produced'
+        "SELECT id::text, status, principal, batch_id FROM artifacts
+         WHERE tenant_id = $1 AND runtime_job_id = $2::text::uuid
+           AND status IN ('produced', 'refused', 'escalated')
          LIMIT 2",
     )
     .bind(tenant)
@@ -94,7 +96,7 @@ pub(super) async fn lock_runtime_artifact(
     .map_err(AdminError::Store)?;
     if existing.len() > 1 {
         return Err(AdminError::Conflict {
-            message: "multiple produced artifacts reference the same runtime job".to_owned(),
+            message: "multiple outcomes reference the same runtime job".to_owned(),
         });
     }
     Ok(existing.pop())
@@ -137,6 +139,13 @@ async fn register_in(
     job: &Completion,
 ) -> Result<(), AdminError> {
     let existing = lock_runtime_artifact(tx, &job.tenant_id, &job.id).await?;
+    if let Some(existing) = &existing
+        && existing.status != "produced"
+    {
+        return Err(AdminError::Conflict {
+            message: "the runtime job already has a non-produced outcome".to_owned(),
+        });
+    }
     super::lock_artifact_period(tx, &job.tenant_id, false).await?;
     let created = existing.is_none();
     let run = &job.id;
@@ -151,7 +160,7 @@ async fn register_in(
             "INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status,
                 produced_at, external_ref, runtime_job_id)
              VALUES ($1, $2, $3, $4, 'produced', clock_timestamp(), $3, $5::text::uuid)
-             RETURNING id::text, principal, batch_id",
+             RETURNING id::text, status, principal, batch_id",
         )
         .bind(&job.tenant_id)
         .bind(principal)

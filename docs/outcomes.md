@@ -29,6 +29,10 @@ answers "why did it stop"; `handoff` answers "who has it now." Both are nullable
 but an escalation without a handoff is a dead end, so the caller should set one.
 A failed outcome cannot carry a billing unit.
 
+A runtime job has **one non-failed outcome**. Produced, refused, and escalated
+rows are mutually exclusive per `(tenant, runtime_job_id)`; the database and the
+service both enforce it.
+
 ## The neutral billing unit
 
 `artifacts.billing_unit` is a nullable label chosen by the caller:
@@ -65,9 +69,11 @@ api-gateway admin accounting artifact \
   --external-ref rfi-1042
 ```
 
-`admin accounting report` shows each outcome's status, billing unit, attempts,
-and cost. `admin accounting attempt` links ledger calls to that outcome, so the
-cost of a refused attempt is still recorded even when no artifact is produced.
+`admin accounting report` shows each outcome's status, billing unit, reason,
+handoff, attempts, and cost. It also groups the batch by billing unit, so a
+`review` unit is visible beside `artifact`. `admin accounting attempt` links
+ledger calls to that outcome, so the cost of a refused attempt is still recorded
+even when no artifact is produced.
 
 ## What the eval loop reads
 

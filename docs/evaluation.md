@@ -83,6 +83,11 @@ where it stopped.
 `correct`, `incorrect`, `correct_refusal`, `should_refuse`, or `partial`. The
 refusal verdicts are what make the refusal rate honest.
 
+An escalation on a refusal case scores `partial` (0.5) in the synthetic judge: a
+handoff is not a correct refusal, but it is not a failure either. If the rubric
+says the handoff is the required outcome, award it in the judge; the vocabulary
+does not need a fourth refusal verdict.
+
 ## The judge
 
 1. **Rubric first.** Write what a correct answer must contain and cite.
@@ -137,8 +142,10 @@ just eval-demo
 api-gateway eval gate --cases cases.json --baseline baseline.json --candidate candidate.json
 ```
 
-The demo prints the per-case verdicts and the held-out gate. It is synthetic on
-purpose: real cases belong to the private integration.
+Pass `--min-cases` when the held-out set is smaller than the default 10; the
+demo uses 3 and calls the comparison directly. The demo prints the per-case
+verdicts and the held-out gate. It is synthetic on purpose: real cases belong to
+the private integration.
 
 ## What stays private
 
