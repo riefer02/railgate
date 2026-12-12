@@ -2,7 +2,10 @@ use uuid::Uuid;
 
 use super::*;
 use crate::{
-    admin::accounting::tests::{call, call_context, fixture},
+    admin::accounting::{
+        NewArtifact,
+        tests::{call, call_context, fixture},
+    },
     ledger,
     mcp::SequencePolicy,
 };
@@ -125,11 +128,15 @@ async fn cutover_skips_legacy_completions_without_job_ids() {
         .register_artifact(
             &actor,
             &key,
-            "summary",
-            ArtifactStatus::Produced,
-            None,
-            None,
-            None,
+            NewArtifact {
+                kind: "summary",
+                status: ArtifactStatus::Produced,
+                billing_unit: None,
+                reason: None,
+                handoff: None,
+                external_ref: None,
+                job_id: None,
+            },
         )
         .await
         .unwrap();

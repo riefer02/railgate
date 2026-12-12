@@ -10,5 +10,7 @@
   "model_id": "synthetic/model-v1",
   "prompt_revision": "rfi-draft-v2",
   "cost_micros": 9500,
+  "reason": "the current revision is missing",
+  "handoff": "request the latest revision",
   "scored_at": "2026-12-12T15:04:05Z"
 }

@@ -90,6 +90,12 @@ fn is_billing_unit(value: &str) -> bool {
         && value.len() <= 64
 }
 
+/// A refusal reason or handoff is human-readable, but bounded and printable.
+/// It is an identifier of *why*, not a payload.
+fn is_outcome_text(value: &str) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= 512 && !value.chars().any(char::is_control)
+}
+
 /// Resolve an attribution window. No bounds means "the configured lookback
 /// ending now"; explicit bounds must be a pair and must move forward. `0`
 /// lookback with no bounds keeps the historical unbounded scan.
@@ -125,6 +131,17 @@ pub(super) fn attribution_bounds(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NewArtifact<'a> {
+    pub(crate) kind: &'a str,
+    pub(crate) status: ArtifactStatus,
+    pub(crate) billing_unit: Option<&'a str>,
+    pub(crate) reason: Option<&'a str>,
+    pub(crate) handoff: Option<&'a str>,
+    pub(crate) external_ref: Option<&'a str>,
+    pub(crate) job_id: Option<uuid::Uuid>,
+}
+
 #[derive(Debug)]
 pub(crate) enum AccountingRequest {
     /// Register an observed artifact outcome and print its ID.
@@ -134,6 +151,10 @@ pub(crate) enum AccountingRequest {
         status: ArtifactStatus,
         /// The unit this outcome is billable in. `None` is not billable.
         billing_unit: Option<String>,
+        /// Why a refusal or escalation happened. Identifiers only.
+        reason: Option<String>,
+        /// Who or what the case was handed to.
+        handoff: Option<String>,
         external_ref: Option<String>,
         job_id: Option<uuid::Uuid>,
     },
@@ -212,10 +233,20 @@ impl AdminService {
                 kind,
                 status,
                 billing_unit,
+                reason,
+                handoff,
                 external_ref,
                 job_id,
             } => {
-                json!({"artifact_id": self.register_artifact(actor, &key, &kind, status, billing_unit.as_deref(), external_ref.as_deref(), job_id).await?})
+                json!({"artifact_id": self.register_artifact(actor, &key, NewArtifact {
+                    kind: &kind,
+                    status,
+                    billing_unit: billing_unit.as_deref(),
+                    reason: reason.as_deref(),
+                    handoff: handoff.as_deref(),
+                    external_ref: external_ref.as_deref(),
+                    job_id,
+                }).await?})
             }
             AccountingRequest::Attempt {
                 key,
@@ -346,21 +377,13 @@ impl AdminService {
         Ok(output)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the parameters are distinct values with no natural grouping"
-    )]
     async fn register_artifact(
         &self,
         actor: &Actor,
         key: &BatchKey,
-        kind: &str,
-        status: ArtifactStatus,
-        billing_unit: Option<&str>,
-        external_ref: Option<&str>,
-        job_id: Option<uuid::Uuid>,
+        new: NewArtifact<'_>,
     ) -> Result<String, AdminError> {
-        if let Some(unit) = billing_unit
+        if let Some(unit) = new.billing_unit
             && !is_billing_unit(unit)
         {
             return Err(AdminError::Invalid(
@@ -368,12 +391,26 @@ impl AdminService {
                     .to_owned(),
             ));
         }
+        for (name, value) in [("reason", new.reason), ("handoff", new.handoff)] {
+            if let Some(value) = value
+                && !is_outcome_text(value)
+            {
+                return Err(AdminError::Invalid(format!(
+                    "{name} must be 1-512 printable characters"
+                )));
+            }
+        }
+        if matches!(new.status, ArtifactStatus::Failed) && new.billing_unit.is_some() {
+            return Err(AdminError::Invalid(
+                "a failed outcome cannot carry a billing unit".to_owned(),
+            ));
+        }
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(AdminError::Store)?;
-        if let (ArtifactStatus::Produced, Some(job)) = (status, job_id)
+        if let (ArtifactStatus::Produced, Some(job)) = (new.status, new.job_id)
             && observer::lock_runtime_artifact(&mut transaction, &key.tenant, &job.to_string())
                 .await?
                 .is_some()
@@ -382,16 +419,17 @@ impl AdminService {
                 message: "the runtime job already has a produced artifact".to_owned(),
             });
         }
-        if matches!(status, ArtifactStatus::Produced) {
+        if matches!(new.status, ArtifactStatus::Produced) {
             lock_artifact_period(&mut transaction, &key.tenant, false).await?;
         }
         let id: String = sqlx::query_scalar(
-            "INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, billing_unit, produced_at, external_ref, runtime_job_id)
-             VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $5 = 'produced' THEN clock_timestamp() END, $7, $8::text::uuid)
+            "INSERT INTO artifacts (tenant_id, principal, batch_id, kind, status, billing_unit, reason, handoff, produced_at, external_ref, runtime_job_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $5 = 'produced' THEN clock_timestamp() END, $9, $10::text::uuid)
              RETURNING id::text",
         )
-        .bind(&key.tenant).bind(&key.principal).bind(&key.batch).bind(kind)
-        .bind(status.as_str()).bind(billing_unit).bind(external_ref).bind(job_id.map(|id| id.to_string()))
+        .bind(&key.tenant).bind(&key.principal).bind(&key.batch).bind(new.kind)
+        .bind(new.status.as_str()).bind(new.billing_unit).bind(new.reason).bind(new.handoff)
+        .bind(new.external_ref).bind(new.job_id.map(|id| id.to_string()))
         .fetch_one(&mut *transaction).await.map_err(AdminError::Store)?;
         audit::insert(
             &mut transaction,
@@ -548,6 +586,7 @@ impl AdminService {
                   FROM artifact_batch_totals WHERE tenant_id = $1 AND principal = $2 AND batch_id = $3),
                 'artifacts', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', id, 'kind', kind,
                     'status', status, 'billing_unit', billing_unit,
+                    'reason', reason, 'handoff', handoff,
                     'attempts', attempts, 'cost_micros', cost_micros::text,
                     'runtime_job_id', runtime_job_id) ORDER BY id)
                   FROM artifact_costs WHERE tenant_id = $1 AND principal = $2 AND batch_id = $3), '[]'::jsonb)

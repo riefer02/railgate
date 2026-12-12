@@ -73,6 +73,10 @@ pub(crate) struct EvalResult {
     pub(crate) prompt_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cost_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) handoff: Option<String>,
     pub(crate) scored_at: String,
 }
 
@@ -257,10 +261,62 @@ impl EvalResult {
             model_id: outcome.model_id,
             prompt_revision: outcome.prompt_revision,
             cost_micros: outcome.cost_micros,
+            reason: outcome.reason,
+            handoff: outcome.handoff,
             scored_at: OffsetDateTime::now_utc()
                 .format(&Rfc3339)
                 .unwrap_or_default(),
         }
+    }
+
+    /// Validate one result against the case it claims to score. The gate reads
+    /// files, so it cannot assume the judge and the result agree.
+    pub(crate) fn validate_against(&self, case: &EvalCase) -> Result<(), EvalError> {
+        self.validate()?;
+        case.validate()?;
+        if self.case_id != case.case_id {
+            return Err(EvalError::Invalid(format!(
+                "result case_id `{}` does not match case `{}`",
+                self.case_id, case.case_id
+            )));
+        }
+        match case.expected.kind {
+            EvalExpectationKind::Answer => {
+                if matches!(
+                    self.verdict,
+                    EvalVerdict::CorrectRefusal | EvalVerdict::ShouldRefuse
+                ) {
+                    return Err(EvalError::Invalid(format!(
+                        "answer case `{}` cannot carry a refusal verdict",
+                        case.case_id
+                    )));
+                }
+            }
+            EvalExpectationKind::Refusal => {
+                if matches!(self.verdict, EvalVerdict::Correct | EvalVerdict::Incorrect) {
+                    return Err(EvalError::Invalid(format!(
+                        "refusal case `{}` must use a refusal verdict",
+                        case.case_id
+                    )));
+                }
+            }
+        }
+        match self.verdict {
+            EvalVerdict::Correct | EvalVerdict::CorrectRefusal if self.score < 0.5 => {
+                return Err(EvalError::Invalid(format!(
+                    "case `{}` is marked correct with a score below 0.5",
+                    case.case_id
+                )));
+            }
+            EvalVerdict::Incorrect | EvalVerdict::ShouldRefuse if self.score > 0.5 => {
+                return Err(EvalError::Invalid(format!(
+                    "case `{}` is marked incorrect with a score above 0.5",
+                    case.case_id
+                )));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -281,7 +337,9 @@ pub(crate) async fn evaluate(
                 "judge score must be a finite number in 0..=1".to_owned(),
             ));
         }
-        results.push(EvalResult::from_parts(case, outcome, judgement));
+        let result = EvalResult::from_parts(case, outcome, judgement);
+        result.validate_against(case)?;
+        results.push(result);
     }
     Ok(results)
 }
@@ -373,8 +431,14 @@ pub(crate) fn compare_with_min_cases(
                     case.case_id
                 ))
             })?;
-        base.validate()?;
-        next.validate()?;
+        base.validate_against(case)?;
+        next.validate_against(case)?;
+        if base.judge != next.judge {
+            return Err(EvalError::Invalid(format!(
+                "case `{}` was scored by different judges ({} vs {}); re-score the baseline",
+                case.case_id, base.judge, next.judge
+            )));
+        }
         baseline_sum += base.score;
         candidate_sum += next.score;
         deltas.push(next.score - base.score);
@@ -757,6 +821,8 @@ mod tests {
             model_id: None,
             prompt_revision: None,
             cost_micros: None,
+            reason: None,
+            handoff: None,
             scored_at: "2026-12-12T00:00:00Z".to_owned(),
         }
     }
@@ -859,6 +925,105 @@ mod tests {
         result.outcome = EvalOutcomeKind::Produced;
         result.verdict = EvalVerdict::CorrectRefusal;
         assert!(result.validate().is_err());
+    }
+
+    #[test]
+    fn a_result_must_match_the_case_expectation() {
+        let answer = cases(&[("a", EvalSplit::HeldOut)])
+            .into_iter()
+            .next()
+            .expect("case");
+        let mut refused_on_answer = score("a", 1.0);
+        refused_on_answer.outcome = EvalOutcomeKind::Refused;
+        refused_on_answer.verdict = EvalVerdict::CorrectRefusal;
+        assert!(
+            refused_on_answer
+                .validate_against(&answer)
+                .is_err()
+        );
+
+        let refusal = synthetic_cases()
+            .into_iter()
+            .find(|case| case.case_id == "rfi-missing-revision")
+            .expect("refusal case");
+        let mut good = score("rfi-missing-revision", 1.0);
+        good.outcome = EvalOutcomeKind::Refused;
+        good.verdict = EvalVerdict::CorrectRefusal;
+        good.validate_against(&refusal)
+            .expect("valid refusal");
+
+        let mut answered_on_refusal = score("rfi-missing-revision", 1.0);
+        answered_on_refusal.outcome = EvalOutcomeKind::Produced;
+        answered_on_refusal.verdict = EvalVerdict::Correct;
+        assert!(
+            answered_on_refusal
+                .validate_against(&refusal)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_score_must_agree_with_its_verdict() {
+        let case = cases(&[("a", EvalSplit::HeldOut)])
+            .into_iter()
+            .next()
+            .expect("case");
+        let mut low_but_correct = score("a", 0.0);
+        low_but_correct.verdict = EvalVerdict::Correct;
+        assert!(
+            low_but_correct
+                .validate_against(&case)
+                .is_err()
+        );
+
+        let mut high_but_incorrect = score("a", 1.0);
+        high_but_incorrect.verdict = EvalVerdict::Incorrect;
+        assert!(
+            high_but_incorrect
+                .validate_against(&case)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn baseline_and_candidate_must_use_the_same_judge() {
+        let cases = cases(&[("a", EvalSplit::HeldOut), ("b", EvalSplit::HeldOut)]);
+        let baseline = vec![score("a", 1.0), score("b", 1.0)];
+        let mut candidate = baseline.clone();
+        candidate[0].judge = "other-judge".to_owned();
+        let error = compare_with_min_cases(&cases, &baseline, &candidate, 0.02, 100, 2)
+            .expect_err("judge mismatch");
+        assert!(
+            error
+                .to_string()
+                .contains("different judges")
+        );
+    }
+
+    struct ContradictoryJudge;
+
+    #[async_trait]
+    impl EvalJudge for ContradictoryJudge {
+        async fn judge(
+            &self,
+            _case: &EvalCase,
+            _outcome: &EvalOutcome,
+        ) -> Result<EvalJudgement, EvalError> {
+            Ok(EvalJudgement {
+                score: 1.0,
+                verdict: EvalVerdict::Incorrect,
+                judge: "contradictory".to_owned(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn evaluate_rejects_a_contradictory_judge() {
+        let cases = cases(&[("a", EvalSplit::HeldOut)]);
+        let error = evaluate(&cases, &SyntheticRunner { version: 2 }, &ContradictoryJudge)
+            .await
+            .expect_err("contradictory judge");
+        assert!(error.to_string().contains("incorrect"));
     }
 
     #[test]

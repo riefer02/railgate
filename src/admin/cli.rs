@@ -116,6 +116,12 @@ pub(crate) enum AccountingCommand {
         /// an outcome that is not billable.
         #[arg(long)]
         billing_unit: Option<String>,
+        /// Why a refusal or escalation happened.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Who or what the case was handed to.
+        #[arg(long)]
+        handoff: Option<String>,
         #[arg(long)]
         external_ref: Option<String>,
         #[arg(long)]
@@ -226,6 +232,8 @@ impl AccountingCommand {
                 kind,
                 status,
                 billing_unit,
+                reason,
+                handoff,
                 external_ref,
                 job_id,
             } => Request::Artifact {
@@ -233,6 +241,8 @@ impl AccountingCommand {
                 kind,
                 status: status.into(),
                 billing_unit,
+                reason,
+                handoff,
                 external_ref,
                 job_id,
             },

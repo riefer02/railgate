@@ -19,6 +19,12 @@ versions follow [Semantic Versioning](https://semver.org).
   compares a candidate run to a frozen baseline on the held-out split, and
   `api-gateway eval demo` runs a synthetic RFI loop with no customer data. See
   [Evaluation](docs/evaluation.md).
+- A refusal or escalation carries a bounded `reason` and `handoff` in the outcome
+  row and the eval result, so “where it got off” survives the score. A failed
+  outcome cannot carry a billing unit.
+- The eval gate validates each result against its case, rejects score/verdict
+  contradictions, and refuses a baseline and candidate scored by different
+  judges. The release decision is a measurement, not a file read.
 - Runtime claim attempts export `runtime_claim_seconds` (millisecond buckets)
   and `runtime_claim_attempts_total{outcome}`, with alerts for claim latency, for
   empty claims that dominate while a backlog exists, and for pool saturation.

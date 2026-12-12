@@ -67,13 +67,17 @@ held-out split runs in the release gate and is never used for prompt tuning.
   "model_id": "provider/model-v3",
   "prompt_revision": "rfi-draft-v7",
   "cost_micros": 18400,
+  "reason": "the current revision is missing",
+  "handoff": "request the latest revision",
   "scored_at": "2026-12-12T15:04:05Z"
 }
 ```
 
 The result joins three things: the case, the run that produced the outcome, and
 the model/prompt version. Without the last two, a score cannot tell you whether
-you improved or regressed.
+you improved or regressed. `reason` and `handoff` carry the refusal’s story into
+the score, so a reviewer does not have to join back to the outcome row to see
+where it stopped.
 
 `outcome` is `produced`, `refused`, `escalated`, or `failed`. `verdict` is
 `correct`, `incorrect`, `correct_refusal`, `should_refuse`, or `partial`. The
@@ -97,6 +101,11 @@ The judge is a model, a prompt, and a version. Record all three.
 - Require the held-out split to be unchanged for the comparison.
 - Require at least 10 held-out cases. Below that the interval is noise. The
   synthetic demo uses 3 and says so.
+- Require the same judge on both sides. If the judge changed, re-score the
+  baseline; a new judge is a new measurement.
+- Reject a result that contradicts its case: a refusal verdict on an answer
+  case, an answer verdict on a refusal case, or a score that disagrees with
+  `correct` / `incorrect`.
 - A model or prompt change is a release, not a config edit.
 
 The gate is allowed to be slow. The PR gate is not.

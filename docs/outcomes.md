@@ -24,6 +24,11 @@ A refusal is not a failure. It is a valid result with a reason and a handoff, an
 it is often the correct output for a document-heavy workflow. Treating it as a
 failure hides the most important signal.
 
+`reason` and `handoff` are bounded, printable text (1–512 characters). `reason`
+answers "why did it stop"; `handoff` answers "who has it now." Both are nullable,
+but an escalation without a handoff is a dead end, so the caller should set one.
+A failed outcome cannot carry a billing unit.
+
 ## The neutral billing unit
 
 `artifacts.billing_unit` is a nullable label chosen by the caller:
@@ -47,7 +52,8 @@ decision, not a schema decision.
 ```bash
 api-gateway admin accounting artifact \
   --tenant acme --principal oauth:alice --batch rfi-2026-12-12 \
-  --kind rfi-response --status refused
+  --kind rfi-response --status refused \
+  --reason missing_revision --handoff "product design"
 ```
 
 For a billable produced artifact:

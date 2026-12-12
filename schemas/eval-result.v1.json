@@ -37,6 +37,8 @@
     "model_id": { "type": "string", "minLength": 1, "maxLength": 128 },
     "prompt_revision": { "type": "string", "minLength": 1, "maxLength": 128 },
     "cost_micros": { "type": "integer", "minimum": 0 },
+    "reason": { "type": "string", "minLength": 1, "maxLength": 512 },
+    "handoff": { "type": "string", "minLength": 1, "maxLength": 512 },
     "scored_at": { "type": "string", "format": "date-time" }
   }
 }

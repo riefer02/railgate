@@ -92,6 +92,18 @@ pub(super) fn call(cost_micros: u64) -> LedgerCall {
     }
 }
 
+fn artifact(kind: &str, status: ArtifactStatus) -> NewArtifact<'_> {
+    NewArtifact {
+        kind,
+        status,
+        billing_unit: None,
+        reason: None,
+        handoff: None,
+        external_ref: None,
+        job_id: None,
+    }
+}
+
 #[tokio::test]
 async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_retention() {
     use axum::{
@@ -118,15 +130,7 @@ async fn attribution_counts_each_attempt_once_and_links_the_artifact_after_reten
     .await
     .unwrap();
     let artifact = service
-        .register_artifact(
-            &actor,
-            &key,
-            "summary",
-            ArtifactStatus::Produced,
-            None,
-            None,
-            None,
-        )
+        .register_artifact(&actor, &key, artifact("summary", ArtifactStatus::Produced))
         .await
         .unwrap()
         .parse()
@@ -279,11 +283,10 @@ async fn artifacts_preserve_attempt_gaps_and_known_cost_after_ledger_retention()
         .register_artifact(
             &actor,
             &key,
-            "summary",
-            ArtifactStatus::Produced,
-            None,
-            Some("result-a"),
-            None,
+            NewArtifact {
+                external_ref: Some("result-a"),
+                ..artifact("summary", ArtifactStatus::Produced)
+            },
         )
         .await
         .unwrap()
@@ -293,11 +296,10 @@ async fn artifacts_preserve_attempt_gaps_and_known_cost_after_ledger_retention()
         .register_artifact(
             &actor,
             &key,
-            "summary",
-            ArtifactStatus::Produced,
-            None,
-            Some("result-b"),
-            None,
+            NewArtifact {
+                external_ref: Some("result-b"),
+                ..artifact("summary", ArtifactStatus::Produced)
+            },
         )
         .await
         .unwrap()
@@ -547,11 +549,10 @@ async fn expired_runs_require_a_manifest_for_the_current_head() {
         .register_artifact(
             &actor,
             &key,
-            "summary",
-            ArtifactStatus::Produced,
-            None,
-            None,
-            Some(job),
+            NewArtifact {
+                job_id: Some(job),
+                ..artifact("summary", ArtifactStatus::Produced)
+            },
         )
         .await
         .unwrap();
@@ -874,11 +875,12 @@ async fn refused_and_escalated_outcomes_carry_a_neutral_billing_unit() {
         .register_artifact(
             &actor,
             &key,
-            "rfi-response",
-            ArtifactStatus::Refused,
-            Some("review"),
-            None,
-            None,
+            NewArtifact {
+                billing_unit: Some("review"),
+                reason: Some("missing_revision"),
+                handoff: Some("request the latest revision"),
+                ..artifact("rfi-response", ArtifactStatus::Refused)
+            },
         )
         .await
         .expect("refused outcome");
@@ -886,35 +888,47 @@ async fn refused_and_escalated_outcomes_carry_a_neutral_billing_unit() {
         .register_artifact(
             &actor,
             &key,
-            "rfi-response",
-            ArtifactStatus::Escalated,
-            None,
-            None,
-            None,
+            NewArtifact {
+                reason: Some("two records match the door hardware"),
+                handoff: Some("product design"),
+                ..artifact("rfi-response", ArtifactStatus::Escalated)
+            },
         )
         .await
         .expect("escalated outcome");
 
-    let refused_row: (String, Option<String>) =
-        sqlx::query_as("SELECT status, billing_unit FROM artifacts WHERE id = $1::uuid")
-            .bind(&refused)
-            .fetch_one(&pool)
-            .await
-            .expect("refused row");
+    let refused_row: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT status, billing_unit, reason, handoff FROM artifacts WHERE id = $1::uuid",
+    )
+    .bind(&refused)
+    .fetch_one(&pool)
+    .await
+    .expect("refused row");
     assert_eq!(refused_row.0, "refused");
     assert_eq!(refused_row.1.as_deref(), Some("review"));
+    assert_eq!(refused_row.2.as_deref(), Some("missing_revision"));
+    assert_eq!(
+        refused_row.3.as_deref(),
+        Some("request the latest revision")
+    );
 
-    let escalated_row: (String, Option<String>) =
-        sqlx::query_as("SELECT status, billing_unit FROM artifacts WHERE id = $1::uuid")
-            .bind(&escalated)
-            .fetch_one(&pool)
-            .await
-            .expect("escalated row");
+    let escalated_row: (String, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT status, billing_unit, reason, handoff FROM artifacts WHERE id = $1::uuid",
+    )
+    .bind(&escalated)
+    .fetch_one(&pool)
+    .await
+    .expect("escalated row");
     assert_eq!(escalated_row.0, "escalated");
     assert_eq!(
         escalated_row.1, None,
         "an escalation is not billable by default"
     );
+    assert_eq!(
+        escalated_row.2.as_deref(),
+        Some("two records match the door hardware")
+    );
+    assert_eq!(escalated_row.3.as_deref(), Some("product design"));
 
     let produced: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM artifacts WHERE tenant_id = $1 AND principal = $2
@@ -942,11 +956,10 @@ async fn a_billing_unit_must_be_lowercase_and_bounded() {
         .register_artifact(
             &actor,
             &key,
-            "rfi-response",
-            ArtifactStatus::Refused,
-            Some("Review"),
-            None,
-            None,
+            NewArtifact {
+                billing_unit: Some("Review"),
+                ..artifact("rfi-response", ArtifactStatus::Refused)
+            },
         )
         .await
         .expect_err("uppercase billing unit");
