@@ -1,6 +1,6 @@
 # Build stage. One build step: a source edit recompiles the crate and its
 # dependencies. The Rust build cache is delegated to BuildKit.
-FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS builder
+FROM rust:1.101-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS builder
 
 WORKDIR /app
 
