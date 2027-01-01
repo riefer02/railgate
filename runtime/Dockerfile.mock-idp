@@ -1,6 +1,6 @@
 # Development-only mock IdP image for the local chaos stack. The context is
 # `runtime/`, like the runtime image.
-FROM rust:1.99-bookworm AS builder
+FROM rust:1.101-bookworm AS builder
 
 WORKDIR /app
 
